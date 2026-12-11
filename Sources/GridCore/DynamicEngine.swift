@@ -7,20 +7,31 @@ public final class DynamicEngine {
     public private(set) var observed: Desktop?
     public let backend: Backend
     public var placeRestoreDeadline: Date?
+    /// When set, the first sample of a new boot opens automatic place restoration for this long. AeroGrid can
+    /// start well after the console login (an automatic login after an update, a later manual launch); its newly
+    /// started backend has just gathered every window into the visible workspace either way.
+    public var newBootPlaceRestoreInterval: TimeInterval?
     private let now: () -> Date
     private var placeWorkspaces: [WindowIdentity: String] = [:]
     private var restoringPlaces = false
     private var relaunchPlaces: [String: RelaunchPlace] = [:]
     private var fullscreenRelaunches: [WindowIdentity: FullscreenPlace] = [:]
-    private var multiwindowRelaunchOwners: Set<Int32> = []
+    /// Owners last seen with several windows, by the observed time of that sample.
+    private var multiwindowRelaunchOwners: [Int32: TimeInterval] = [:]
     private static let relaunchInterval: TimeInterval = 90
+    /// The longest gap between two samples that counts in full toward relaunch matching. A longer gap means the
+    /// engine was not sampling: a locked or dark session, sleep, a pause or an unavailable backend.
+    public static let relaunchSampleGapLimit: TimeInterval = 10
+    private var observedTime: TimeInterval = 0
+    private var lastSampleAt: Date?
 
     private struct RelaunchPlace {
         let identity: WindowIdentity
         let card: Space
         let fullscreenHome: String?
         let manuallyEdited: Bool
-        let lastSeen: Date
+        /// Observed time, so time the engine could not sample does not expire the place.
+        let lastSeen: TimeInterval
     }
     private let store: Store?
     public static let absenceConfirmations = 3
@@ -338,6 +349,10 @@ public final class DynamicEngine {
         guard let boot = inventory.first?.boot ?? desktop.windowHomes?.first?.boot else { return }
         if map.placeRestore?.boot != boot {
             editMap { $0.placeRestore = PlaceRestoreState(boot: boot) }
+            if let interval = newBootPlaceRestoreInterval {
+                let deadline = now().addingTimeInterval(interval)
+                if placeRestoreDeadline.map({ $0 < deadline }) ?? true { placeRestoreDeadline = deadline }
+            }
         }
         guard inferUserPlacement else { return }
         let linked = Set(map.fullscreens.map(\.identity))
@@ -707,16 +722,31 @@ public final class DynamicEngine {
     private func appWindows() -> [String: [WindowInfo]] {
         Dictionary(grouping: windows.filter { !$0.bundleID.isEmpty }, by: \.bundleID)
     }
-    private func rememberRelaunchPlaces() {
+    /// Time the engine has actually sampled. Relaunch matching runs on it, so an app that relaunched while the
+    /// session was locked or asleep is still recognized at the first sample after the gate reopens.
+    private func observedClock() -> TimeInterval {
         let sampleTime = now()
-        relaunchPlaces = relaunchPlaces.filter { sampleTime.timeIntervalSince($0.value.lastSeen) < Self.relaunchInterval }
-        multiwindowRelaunchOwners = multiwindowRelaunchOwners.filter(isProcessAlive)
+        if let lastSampleAt {
+            observedTime += min(max(sampleTime.timeIntervalSince(lastSampleAt), 0), Self.relaunchSampleGapLimit)
+        }
+        lastSampleAt = sampleTime
+        return observedTime
+    }
+    private func rememberRelaunchPlaces() {
+        let observedAt = observedClock()
+        relaunchPlaces = relaunchPlaces.filter { observedAt - $0.value.lastSeen < Self.relaunchInterval }
+        // Ambiguous owners stay excluded while shutdown closes their windows one at a time. A popup or a second
+        // window seen earlier than that no longer makes the remaining single window ambiguous.
+        multiwindowRelaunchOwners = multiwindowRelaunchOwners.filter {
+            isProcessAlive($0.key) && observedAt - $0.value < Self.relaunchInterval
+        }
         for (bundle, members) in appWindows() {
-            // Ambiguous owners stay excluded when shutdown closes their windows one at a time.
+            // A replacement is still waiting for the departing instance: keep that instance's card.
+            if let pending = relaunchPlaces[bundle], members.contains(where: { $0.pid != pending.identity.pid }) { continue }
             let ambiguous = members.count > 1 || members.contains { hasOtherWindows($0) }
-            if ambiguous { multiwindowRelaunchOwners.formUnion(members.map(\.pid)) }
+            if ambiguous { for member in members { multiwindowRelaunchOwners[member.pid] = observedAt } }
             guard !ambiguous, let window = members.first, window.ruled != true,
-                  !multiwindowRelaunchOwners.contains(window.pid) else {
+                  multiwindowRelaunchOwners[window.pid] == nil else {
                 relaunchPlaces.removeValue(forKey: bundle)
                 continue
             }
@@ -734,7 +764,7 @@ public final class DynamicEngine {
                 continue
             }
             relaunchPlaces[bundle] = RelaunchPlace(identity: window.identity, card: card, fullscreenHome: link?.homeID,
-                                                 manuallyEdited: link?.manuallyEdited == true, lastSeen: sampleTime)
+                                                 manuallyEdited: link?.manuallyEdited == true, lastSeen: observedAt)
         }
     }
     private func hasOtherWindows(_ window: WindowInfo) -> Bool {
@@ -742,16 +772,22 @@ public final class DynamicEngine {
     }
     private func restoreRelaunchPlaces() -> Bool {
         var needsReadback = false
+        let observedAt = observedClock()
         let inventory = appWindows()
         for (bundle, place) in relaunchPlaces.sorted(by: { $0.key < $1.key }) {
-            guard let members = inventory[bundle], members.count == 1, let window = members.first,
-                  window.pid != place.identity.pid else { continue }
+            guard let members = inventory[bundle], members.contains(where: { $0.pid != place.identity.pid }) else { continue }
+            guard observedAt - place.lastSeen < Self.relaunchInterval else {
+                relaunchPlaces.removeValue(forKey: bundle)
+                continue
+            }
+            // An updater or a slow quit can keep the departing instance alive after its replacement opens.
+            // Wait for it within the same interval instead of giving the card up.
+            if isProcessAlive(place.identity.pid) || members.contains(where: { $0.pid == place.identity.pid }) { continue }
             relaunchPlaces.removeValue(forKey: bundle)
+            guard members.count == 1, let window = members.first else { continue }
             let sampleTime = now()
-            let elapsed = sampleTime.timeIntervalSince(place.lastSeen)
             let homeID = place.fullscreenHome ?? place.card.id
-            guard (0..<Self.relaunchInterval).contains(elapsed), window.boot == place.identity.boot,
-                  !isProcessAlive(place.identity.pid), window.ruled != true, !hasOtherWindows(window),
+            guard window.boot == place.identity.boot, window.ruled != true, !hasOtherWindows(window),
                   map.placeRestore?.userPlaced.contains(window.identity) != true,
                   let home = map.spaces.first(where: { $0.id == homeID && $0.workspace == place.card.workspace
                       && $0.nativeWindow == nil }),

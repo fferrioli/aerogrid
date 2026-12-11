@@ -47,6 +47,38 @@ final class PlaceRestoreTests: XCTestCase {
         XCTAssertFalse(events.joined().contains("app.editor"))
     }
 
+    func testFirstSampleOfANewBootRestoresEvenLongAfterLogin() throws {
+        // An automatic login after an update, then AeroGrid opened hours later: no login deadline applies.
+        engine.newBootPlaceRestoreInterval = 300
+        try engine.refresh()
+        XCTAssertEqual(try backend.windows(workspace: home.workspace), [101, 102])
+        XCTAssertEqual(engine.map.placeRestore?.boot, "new")
+    }
+
+    func testNewBootRestorationWindowCloses() throws {
+        backend.model.setWindows(try XCTUnwrap(backend.model.screen.windows).filter { $0.id == 101 })
+        engine.newBootPlaceRestoreInterval = 300
+        try engine.refresh()
+        XCTAssertEqual(try backend.windows(workspace: home.workspace), [101])
+        clock.addTimeInterval(301)
+        backend.model.setWindows(try XCTUnwrap(backend.model.screen.windows)
+            + [WindowInfo(id: 102, pid: 22, boot: "new", workspace: other.workspace, bundleID: "app.browser")])
+        try engine.refresh()
+        XCTAssertEqual(try backend.windows(workspace: other.workspace), [102])
+        XCTAssertEqual(backend.model.windowMoves, [101])
+    }
+
+    func testRestartWithinTheSameBootDoesNotRestoreAutomatically() throws {
+        try engine.refresh()
+        let saved = engine.state
+        engine = try DynamicEngine(configuration: config, state: saved, backend: backend, now: { self.clock })
+        engine.newBootPlaceRestoreInterval = 300
+        try engine.refresh()
+        XCTAssertTrue(backend.model.windowMoves.isEmpty)
+        XCTAssertEqual(try backend.windows(workspace: other.workspace), [101, 102])
+        XCTAssertNil(engine.placeRestoreDeadline)
+    }
+
     func testExpiredDeadlineAllowsManualRestoreAndSingleUndo() throws {
         engine.placeRestoreDeadline = clock
         try engine.refresh()

@@ -152,7 +152,13 @@ final class AppRelaunchTests: XCTestCase {
 
             var window = replacement()
             if scenario == "ruled" { window.ruled = true }
-            if scenario == "expired" { clock.addTimeInterval(120) }
+            if scenario == "expired" {
+                // The interval counts sampled time: the usual poll runs throughout.
+                for _ in 0..<60 {
+                    clock.addTimeInterval(2)
+                    try engine.refresh()
+                }
+            }
             if scenario == "different boot" { window.boot = "after-reboot" }
             if scenario == "multiple replacements" {
                 open(WindowInfo(id: 13, pid: window.pid, workspace: window.workspace, bundleID: window.bundleID), on: backend)
@@ -161,6 +167,97 @@ final class AppRelaunchTests: XCTestCase {
             try engine.refresh()
             XCTAssertTrue(backend.windowMoves.isEmpty, scenario)
         }
+    }
+
+    func testRelaunchWhileTheSessionWasNotSampledStillReturns() throws {
+        // A locked or sleeping Mac stops sampling; an overnight update relaunches the app meanwhile.
+        let (engine, backend) = try fixture()
+        clock.addTimeInterval(20 * 60 * 60)
+        removeOriginal(from: backend)
+        open(replacement(), on: backend)
+        try engine.refresh()
+        XCTAssertEqual(try backend.windows(workspace: "home"), [11])
+        XCTAssertEqual(try backend.windows(workspace: "launch"), [2])
+        XCTAssertTrue(engine.consumeDiagnosticEvents().contains { $0.kind == .placeRelaunched && $0.space == "home" })
+    }
+
+    func testUnsampledGapStillLetsAnEarlierExpiryStand() throws {
+        let (engine, backend) = try fixture()
+        removeOriginal(from: backend)
+        for _ in 0..<45 {
+            clock.addTimeInterval(2)
+            try engine.refresh()
+        }
+        clock.addTimeInterval(20 * 60 * 60)
+        open(replacement(), on: backend)
+        try engine.refresh()
+        XCTAssertEqual(try backend.windows(workspace: "launch").sorted(), [2, 11])
+        XCTAssertTrue(backend.windowMoves.isEmpty)
+    }
+
+    func testDepartingInstanceStillAliveDefersTheReturn() throws {
+        let (engine, backend) = try fixture()
+        removeOriginal(from: backend, processExited: false)
+        try engine.refresh()
+        open(replacement(), on: backend)
+        try engine.refresh()
+        XCTAssertTrue(backend.windowMoves.isEmpty)
+
+        clock.addTimeInterval(2)
+        processes.remove(original.pid)
+        try engine.refresh()
+        XCTAssertEqual(try backend.windows(workspace: "home"), [11])
+        XCTAssertEqual(backend.windowMoves, [11])
+    }
+
+    func testDepartingInstanceWindowCanOutliveTheReplacementLaunch() throws {
+        // An updater keeps a progress window from the old process open while the new process starts.
+        let (engine, backend) = try fixture()
+        let progress = WindowInfo(id: 12, pid: original.pid, workspace: "home", bundleID: original.bundleID)
+        backend.setWindows(backend.screen.windows!.filter { $0.id != original.id } + [progress])
+        try engine.refresh()
+        open(replacement(), on: backend)
+        try engine.refresh()
+        XCTAssertTrue(backend.windowMoves.isEmpty)
+
+        clock.addTimeInterval(2)
+        processes.remove(original.pid)
+        backend.setWindows(backend.screen.windows!.filter { $0.id != progress.id })
+        try engine.refresh()
+        XCTAssertEqual(try backend.windows(workspace: "home"), [11])
+        XCTAssertEqual(backend.windowMoves, [11])
+    }
+
+    func testDepartingInstanceThatNeverExitsExpiresWithoutAMove() throws {
+        let (engine, backend) = try fixture()
+        removeOriginal(from: backend, processExited: false)
+        try engine.refresh()
+        open(replacement(), on: backend)
+        for _ in 0..<50 {
+            clock.addTimeInterval(2)
+            try engine.refresh()
+        }
+        processes.remove(original.pid)
+        try engine.refresh()
+        XCTAssertTrue(backend.windowMoves.isEmpty)
+        XCTAssertEqual(try backend.windows(workspace: "launch").sorted(), [2, 11])
+    }
+
+    func testEarlierPopupNoLongerExcludesTheApp() throws {
+        let (engine, backend) = try fixture()
+        let popup = WindowInfo(id: 12, pid: original.pid, workspace: "home", floating: true, bundleID: original.bundleID)
+        open(popup, on: backend)
+        try engine.refresh()
+        backend.setWindows(backend.screen.windows!.filter { $0.id != popup.id })
+        for _ in 0..<50 {
+            clock.addTimeInterval(2)
+            try engine.refresh()
+        }
+        removeOriginal(from: backend)
+        open(replacement(), on: backend)
+        try engine.refresh()
+        XCTAssertEqual(try backend.windows(workspace: "home"), [11])
+        XCTAssertEqual(backend.windowMoves, [11])
     }
 
     func testFailedMoveDoesNotCreateACardOrRetryAgainstTheSameWindow() throws {
