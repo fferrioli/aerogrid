@@ -61,6 +61,7 @@ enum OrganizerSandbox {
         let model = try model()
         let panel = OrganizerPanel(contentRect:NSRect(x:0,y:0,width:820,height:520),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         panel.title = "AeroGrid · Sandbox de organización"; panel.isOpaque = false; panel.backgroundColor = .clear; panel.level = .floating
+        panel.organizer = model
         panel.contentView = NSHostingView(rootView:OverviewView(model:model))
         model.overviewVisible = true
         let size = MapPresentation.panelSize(displays:Array((model.desktop?.displays ?? []).prefix(1)),model:model,editable:true)

@@ -9,6 +9,7 @@ public struct NavigationSelection {
     public let spaces: [Space]
     public let eligible: [String: Set<String>]
     public let owners: [String: Set<WindowIdentity>]
+    public private(set) var atBoundary = false
     private var history: [(direction: Direction, before: [String: NavigationAnchor])] = []
     public init(map: SpaceMap, configuration: Configuration, desktop: Desktop, scope: Scope, displayID: String?) throws {
         let active: Display
@@ -37,11 +38,14 @@ public struct NavigationSelection {
                 remembered?.frame = projected.rect
             }
             entries[display.id] = remembered?.spaceID == current.id ? remembered : NavigationAnchor(space: projected)
-            allowed[display.id] = Self.eligible(map: map, configuration: configuration, display: display, desktop: desktop)
+            let candidates = Self.eligible(map: map, configuration: configuration, display: display, desktop: desktop)
+            allowed[display.id] = configuration.skipEmptySpaces == true
+                ? candidates.filter { memberships[$0]?.isEmpty == false } : candidates
         }
         origin = entries; selected = entries; eligible = allowed; owners = memberships
     }
     @discardableResult public mutating func step(_ direction: Direction) -> Bool {
+        atBoundary = false
         if let last = history.last, Self.opposite(last.direction) == direction {
             selected = last.before; history.removeLast(); return true
         }
@@ -51,7 +55,7 @@ public struct NavigationSelection {
             candidates[display] = SpatialNavigation.candidates(from: source, anchor: entry, direction: direction, spaces: spaces,
                 eligible: eligible[display] ?? []).map(\.id)
         }
-        guard let destinations = CoordinatedDestinations.resolve(candidates) else { return false }
+        guard let destinations = CoordinatedDestinations.resolve(candidates) else { atBoundary = true; return false }
         var next = selected
         for (display, id) in destinations {
             guard let target = spaces.first(where: { $0.id == id }), let entry = selected[display] else { return false }
@@ -59,6 +63,15 @@ public struct NavigationSelection {
         }
         history.append((direction, selected)); selected = next
         return true
+    }
+    /// Use the exact next step, including coordinated moves and backtracking, for the arrows.
+    public func neighbors(on displayID: String) -> [Direction: String] {
+        var result: [Direction: String] = [:]
+        for direction in Direction.allCases {
+            var preview = self
+            if preview.step(direction) { result[direction] = preview.selected[displayID]?.spaceID }
+        }
+        return result
     }
     public var isAtOrigin: Bool { selected.mapValues(\.spaceID) == origin.mapValues(\.spaceID) }
     public func validate(map: SpaceMap, configuration: Configuration, desktop: Desktop) throws {

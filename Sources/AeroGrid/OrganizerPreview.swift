@@ -30,7 +30,12 @@ enum OrganizerPreview {
             let result = try targetLayout.merging(sourceLayout, sourceOwners: Set(moving.map(\.identity)), targetOwners: Set(existing.map(\.identity)), focus: moving.first?.id)
             let preview = MergePreview(sourceID: source.id, targetID: target.id, sourceName: "Desarrollo", targetName: "Chat", sourceWindows: moving, targetWindows: existing, sourceLayout: sourceLayout, targetLayout: targetLayout, result: result)
             content = AnyView(MergePreviewView(model: model, preview: preview))
-        } else { content = AnyView(OverviewView(model:model)) }
+        } else {
+            var empty = Space(name: "Vacío", row: 2, column: 0, workspace: "preview-empty", preferredRole: "external")
+            empty.userCreated = true
+            model.state.dynamicMap?.spaces.append(empty)
+            content = AnyView(OverviewView(model:model))
+        }
         let size = merge ? CGSize(width:620,height:560) : MapPresentation.panelSize(displays:Array((model.desktop?.displays ?? []).prefix(1)),model:model,editable:true)
         try render(content, size: size, to: url)
     }

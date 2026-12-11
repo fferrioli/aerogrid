@@ -115,9 +115,13 @@ Local builds use ad-hoc signing and do not require a paid Apple Developer member
 
 Click the menu bar icon to keep **Tus espacios** open until you choose a space, click outside or press Escape. A hover preview closes when the pointer leaves. Right-click or Control-click the icon for **Ajustes…**, pause, recovery, Undo, and updates. Right-click an app tile to move a window or a header to organize a whole space.
 
+In **Tus espacios**, the arrow keys preview the next card and Return opens it. Click **Eliminar** on an empty card or select it with the arrows and press Delete. ⌘Z undoes the last change.
+
+Click **+** to reserve a space, or drop a window on **+** to make a temporary one. Moving the last window out also removes its temporary card when the inventory confirms it is safe. Use **Conservar cuando quede vacío** in the card menu to keep it. Existing cards keep their previous behavior. Closing an app alone never triggers this removal.
+
 - **General** shows service and input readiness, permission guidance and login controls.
 - **Espacios** controls top-edge opening and its delay, display targeting and assignments.
-- **Gestos** lets you test the saved bindings without navigating. Leaving the section or window ends the test.
+- **Gestos** lets you test the saved bindings without navigating. Leaving the section or window ends the test. Enable **Saltar espacios vacíos al deslizar** to skip empty cards during swipes. They remain available in the organizer.
 - **Avanzado** handles local diagnostics and configuration files. Review imports before saving with ⌘S.
 
 For repeatable signed builds on a development Mac, see [local verification and installation](CONTRIBUTING.md#repeatable-local-checks).

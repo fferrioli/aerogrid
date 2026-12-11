@@ -23,7 +23,7 @@ struct MiniLayoutView: View {
                 ForEach(Array(snapshot.floating.enumerated()), id: \.offset) { _, frame in
                     if let window = windows.first(where: { $0.id == frame.id && $0.pid == frame.pid }) {
                         windowTile(window, size: CGSize(width: max(28,geometry.size.width * frame.width), height: max(24,geometry.size.height * frame.height)))
-                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(.secondary, style: StrokeStyle(lineWidth: 1, dash: [3])))
+                            .overlay(MapPresentation.tile.stroke(.secondary, style: StrokeStyle(lineWidth: 1, dash: [3])))
                             .offset(x: geometry.size.width * min(0.8,max(0,frame.x)), y: geometry.size.height * min(0.8,max(0,frame.y)))
                     }
                 }
@@ -54,7 +54,7 @@ struct MiniLayoutView: View {
                         ForEach(members) { window in windowTile(window,size:CGSize(width:max(30,min(55,size.width / 2)),height:max(24,size.height - 27))) }
                     }
                 }.scrollIndicators(.hidden)
-            }.padding(3).frame(width:max(0,size.width),height:max(0,size.height)).background(.quaternary,in:RoundedRectangle(cornerRadius:5)), group:Set(value.ids)))
+            }.padding(3).frame(width:max(0,size.width),height:max(0,size.height)).background(.quaternary,in:MapPresentation.tile), group:Set(value.ids)))
         }
         guard !children.isEmpty else { return AnyView(Color.clear) }
         let vertical = value.orientation == "v"
@@ -69,11 +69,14 @@ struct MiniLayoutView: View {
     }
     @ViewBuilder private func windowTile(_ window: WindowInfo, size: CGSize) -> some View {
         let image = ApplicationIcon.image(window)
+        let single = spaceID != nil && windows.count == 1
+        let side = max(0, min(single ? 58 : 40, size.width - 6, size.height - (single ? 6 : 20)))
         let tile = VStack(spacing:3) {
-            Image(nsImage:image).resizable().scaledToFit().frame(width:min(38,max(12,size.width-8)),height:min(38,max(12,size.height-20)))
-            if size.width > 62 && size.height > 53 { Text(window.appName).font(.caption).lineLimit(1) }
+            Image(nsImage:image).resizable().scaledToFit().frame(width:side,height:side)
+            if !single && size.width > 62 && size.height > 53 { Text(window.appName).font(.caption).lineLimit(1) }
         }.frame(width:max(0,size.width),height:max(0,size.height))
-            .background(Color.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:5))
+            .background(LinearGradient(colors: [Color.primary.opacity(0.075), Color.primary.opacity(0.035)], startPoint: .top, endPoint: .bottom), in: MapPresentation.tile)
+            .clipShape(MapPresentation.tile)
             .contentShape(Rectangle()).help("\(window.appName) · \(window.title)")
             .onTapGesture { onOpen?(window) }
             .accessibilityLabel("\(window.appName), \(window.title)")

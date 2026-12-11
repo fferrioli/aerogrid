@@ -1271,11 +1271,11 @@ public final class DynamicEngine {
         var result: [String: NavigationHint] = [:]
         for display in desktop.displays {
             guard let current = currentSpace(on: display) else { continue }
-            let eligible = eligibleSpaces(on: display)
-            let projected = projectedSpaces
-            guard let source = projected.first(where: { $0.id == current.id }) else { continue }
+            guard let selection = try? NavigationSelection(map: map, configuration: configuration, desktop: desktop, scope: .active, displayID: display.id) else { continue }
             var neighbors: [String: String] = [:]
-            for direction in Direction.allCases { neighbors[direction.rawValue] = SpatialNavigation.candidates(from: source, anchor: map.anchors?[display.id], direction: direction, spaces: projected, eligible: eligible).first?.name }
+            for (direction, id) in selection.neighbors(on: display.id) {
+                neighbors[direction.rawValue] = map.spaces.first { $0.id == id }?.name
+            }
             result[display.id] = NavigationHint(name: current.name, row: current.row, column: current.column, neighbors: neighbors)
         }
         return result
@@ -1497,7 +1497,7 @@ public final class DynamicEngine {
         if !repaired.isEmpty { recoveryNotice = "Se repararon las posiciones adaptadas al recuperar la organización anterior." }
         sync(try readDesktop())
     }
-    private func organize(_ label: String, recordsUserPlacement: Bool = true,
+    private func organize(_ label: String, recordsUserPlacement: Bool = true, moving: WindowIdentity? = nil,
                           validate: () throws -> Void = {}, _ work: () throws -> Void) throws {
         try refresh()
         guard let desktop = observed else { throw GridError.stale }
@@ -1507,11 +1507,17 @@ public final class DynamicEngine {
         let previousRestoration = map.placeRestore
         let previousWorkspaces = Dictionary(uniqueKeysWithValues: windows.map { ($0.identity, $0.workspace) })
         defer { rememberPlaceWorkspaces(windows) }
+        let previousCursors = map.cursors
+        var switched = false
         editMap { $0.pending = PendingOrganization(before: before, desiredHomes: []) }; try persist()
         do {
             try work()
-            guard try readDesktop().topology == desktop.topology else { throw GridError.stale }
-            sync(try readDesktop())
+            let actual = try readDesktop()
+            guard actual.topology == desktop.topology else { throw GridError.stale }
+            sync(actual)
+            if let moving {
+                try retireVacatedSpace(moving, before: desktop, after: actual, switched: &switched)
+            }
             let after = try checkpoint()
             editMap { map in
                 map.pending = nil; map.layouts = after.layouts
@@ -1527,6 +1533,10 @@ public final class DynamicEngine {
             try persist()
         } catch {
             try restore(before)
+            if switched {
+                try restoreVisible(desktop, cursors: previousCursors)
+                sync(try readDesktop())
+            }
             editMap { $0.pending = nil; $0.placeTemplates = previousTemplates; $0.placeRestore = previousRestoration }
             try persist(); throw error
         }
@@ -1578,7 +1588,30 @@ public final class DynamicEngine {
             }
         }
         let movedWindows = action.before.homes != action.after.homes
+        // Undoing a drop on + may remove the currently visible workspace. Leave it
+        // before the next discovery pass can import it as a new empty card.
+        let retiring = observed?.displays.compactMap { display -> (Display, Space)? in
+            guard let space = currentSpace(on: display), space.createdForWindow == true,
+                  !action.before.spaces.contains(where: { $0.id == space.id }) else { return nil }
+            return (display, space)
+        } ?? []
         try restore(action.before, restoreWindows: movedWindows || layoutOnlyChanged)
+        for (display, space) in retiring {
+            guard let desktop = observed, isVisible(space, on: display, desktop: desktop) else { continue }
+            let moved = action.after.homes.first { $0.workspace == space.workspace }
+            let preferred = action.before.homes.first { $0.id == moved?.id && $0.pid == moved?.pid && $0.boot == moved?.boot }
+            if let target = replacementSpace(for: space, on: display, preferred: preferred?.workspace, desktop: desktop) {
+                do {
+                    try show(target, on: display)
+                    sync(try readDesktop())
+                } catch {
+                    try restore(current)
+                    try show(space, on: display)
+                    sync(try readDesktop())
+                    throw error
+                }
+            }
+        }
         // Setup Undo restores remembered absent slots too. Ordinary edits retain F1-1's live-template rebuilding.
         if action.label != "Aplicar setup" { rebuildPlaceTemplates(before: current, after: try checkpoint()) }
         editMap { $0.undo.removeLast() }; try persist()
@@ -1595,7 +1628,7 @@ public final class DynamicEngine {
     public func createSpace(nearID: String?, displayID: String?, row: Int? = nil, column: Int? = nil, moving: WindowIdentity? = nil) throws -> String {
         let id = UUID().uuidString
         var destinationID = id
-        try organize("Crear espacio") {
+        try organize("Crear espacio", moving: moving) {
             let display = self.observed?.displays.first { $0.id == displayID }
                 ?? self.observed?.displays.first { $0.monitor == self.observed?.focusedMonitor }
             let preferred = display.map(self.role)
@@ -1622,9 +1655,11 @@ public final class DynamicEngine {
                 guard !geometry.contains(where: { $0.rect.overlaps(frame) }) else { throw GridError.invalid("La posición ya está ocupada") }
                 space.foldedRect = frame
             }
+            let incoming = moving.flatMap { identity in self.windows.first { $0.identity == identity } }
+            if incoming?.nativeFullscreen == false { space.createdForWindow = true }
             self.editMap { $0.spaces.append(space) }
             if let moving {
-                guard let window = self.windows.first(where: { $0.identity == moving }) else { throw GridError.invalid("Esta ventana ya no está disponible para mover") }
+                guard let window = incoming else { throw GridError.invalid("Esta ventana ya no está disponible para mover") }
                 if window.nativeFullscreen {
                     destinationID = try self.relocateFullscreen(window, to: space)
                     return
@@ -1635,6 +1670,74 @@ public final class DynamicEngine {
             }
         }
         return destinationID
+    }
+    public func keepSpace(_ id: String) throws {
+        try organize("Conservar espacio") {
+            guard let index = self.map.spaces.firstIndex(where: { $0.id == id && $0.createdForWindow == true }) else { throw GridError.stale }
+            self.editMap { $0.spaces[index].createdForWindow = nil }
+        }
+    }
+    // Run only inside an explicit move, never from polling, relaunch or fullscreen reconciliation.
+    private func retireVacatedSpace(_ identity: WindowIdentity, before: Desktop, after: Desktop, switched: inout Bool) throws {
+        guard let old = before.windows?.first(where: { $0.identity == identity && !$0.nativeFullscreen }),
+              let moved = after.windows?.first(where: { $0.identity == identity && !$0.nativeFullscreen }),
+              old.workspace != moved.workspace,
+              let source = map.spaces.first(where: { $0.workspace == old.workspace && $0.nativeWindow == nil }),
+              source.createdForWindow == true, source.sourceID == nil, !source.isDormant,
+              !map.families.contains(where: { $0.sourceID == source.id || $0.childIDs.contains(source.id) }),
+              !map.fullscreens.contains(where: { $0.homeID == source.id || $0.spaceID == source.id }),
+              !map.spaces.contains(where: { $0.workspace == source.workspace && $0.id != source.id }),
+              before.windows?.filter({ $0.workspace == source.workspace }).count == 1,
+              before.windowHomes?.contains(where: { $0.workspace == source.workspace && WindowIdentity(id: $0.id, pid: $0.pid, boot: $0.boot) != identity }) == false,
+              after.windows?.contains(where: { $0.workspace == source.workspace }) == false,
+              after.windowHomes?.contains(where: { $0.workspace == source.workspace }) == false,
+              let target = map.spaces.first(where: { $0.workspace == moved.workspace && $0.nativeWindow == nil }) else { return }
+        if let template = map.placeTemplates?[source.id] {
+            guard template.slots.count <= 1, template.slots.allSatisfy({ $0.bundleID == old.bundleID }) else { return }
+        }
+        let display = after.displays.first { after.visible[$0.monitor] == source.workspace }
+        var latest = after
+        if let display {
+            guard isVisible(source, on: display, desktop: after),
+                  let replacement = replacementSpace(for: source, on: display, preferred: target.workspace, desktop: after) else { return }
+            try backend.validateTarget(workspace: replacement.workspace, monitor: display.monitor, window: nil)
+            switched = true
+            // The drop just changed this layout. Do not replay a pre-drop snapshot here.
+            try backend.activateTarget(workspace: replacement.workspace, monitor: display.monitor, window: nil)
+            if after.focusedMonitor != display.monitor { try backend.focus(monitor: after.focusedMonitor, window: nil) }
+            latest = try readDesktop()
+            try confirmVisible(replacement, on: display, desktop: latest)
+        } else {
+            latest = try readDesktop()
+        }
+        guard latest.topology == before.topology else { throw GridError.stale }
+        sync(latest)
+        guard !latest.visible.values.contains(source.workspace),
+              latest.windows?.contains(where: { $0.identity == identity && $0.workspace == target.workspace && !$0.nativeFullscreen }) == true,
+              latest.windows?.contains(where: { $0.workspace == source.workspace }) == false,
+              latest.windowHomes?.contains(where: { $0.workspace == source.workspace }) == false else { return }
+        editMap { map in
+            map.spaces.removeAll { $0.id == source.id }
+            Self.clearReferences(to: source.id, in: &map)
+        }
+    }
+    private func replacementSpace(for source: Space, on display: Display, preferred: String?, desktop: Desktop) -> Space? {
+        let allowed = eligibleSpaces(on: display, desktop: desktop)
+        let candidates = map.spaces.filter {
+            $0.id != source.id && $0.nativeWindow == nil && allowed.contains($0.id) && !contents(of: $0, desktop: desktop).isEmpty
+        }
+        if let target = candidates.first(where: { $0.workspace == preferred }) { return target }
+        func distance(_ space: Space) -> Int { abs(space.row - source.row) + abs(space.column - source.column) }
+        return candidates.min { distance($0) < distance($1) }
+    }
+    private static func clearReferences(to id: String, in map: inout SpaceMap) {
+        map.layouts.removeValue(forKey: id)
+        map.placeTemplates?.removeValue(forKey: id)
+        // Keep the deleted map stable across the next refresh's place pruning.
+        map.fullscreenPlaces?.removeAll { place in !map.spaces.contains { $0.workspace == place.space.workspace } }
+        map.cursors = map.cursors.filter { $0.value != id }
+        map.connectedCursors = map.connectedCursors.filter { $0.value != id }
+        map.anchors = map.anchors?.filter { $0.value.spaceID != id }
     }
     public func removeEmptySpace(_ id:String) throws {
         let originalDesktop = observed, originalCursors = map.cursors
@@ -1679,13 +1782,7 @@ public final class DynamicEngine {
                     } else {
                         map.spaces.removeAll { $0.id == id }
                     }
-                    map.layouts.removeValue(forKey: id)
-                    map.placeTemplates?.removeValue(forKey: id)
-                    // Keep the deleted map stable across the next refresh's place pruning.
-                    map.fullscreenPlaces?.removeAll { place in !map.spaces.contains { $0.workspace == place.space.workspace } }
-                    map.cursors = map.cursors.filter { $0.value != id }
-                    map.connectedCursors = map.connectedCursors.filter { $0.value != id }
-                    map.anchors = map.anchors?.filter { $0.value.spaceID != id }
+                    Self.clearReferences(to: id, in: &map)
                 }
             }
             if hiddenHome { emit(.fullscreenHomeHidden, space: id) }
@@ -1724,6 +1821,7 @@ public final class DynamicEngine {
             guard self.map.fits(space.rect, board: space.board, excluding: [space.id]) else { throw GridError.invalid("Este lugar ya está ocupado") }
             self.editMap { map in
                 map.spaces[index].userCreated = true
+                map.spaces[index].createdForWindow = nil
                 map.spaces[index].dormant = false
                 map.spaces[index].hiddenFullscreenHome = nil
             }
@@ -1734,7 +1832,7 @@ public final class DynamicEngine {
         guard !name.isEmpty, name.count <= 120 else { throw GridError.invalid("Escribí un nombre de hasta 120 caracteres") }
         try organize("Renombrar espacio") {
             guard let index = self.map.spaces.firstIndex(where: { $0.id == id }) else { throw GridError.stale }
-            self.editMap { $0.spaces[index].name = name; $0.spaces[index].automaticName = false }; self.markEdited(id)
+            self.editMap { $0.spaces[index].name = name; $0.spaces[index].automaticName = false; $0.spaces[index].createdForWindow = nil }; self.markEdited(id)
         }
     }
     public func moveSpace(_ id: String, to targetID: String) throws {
@@ -1853,7 +1951,7 @@ public final class DynamicEngine {
         if layout != nil || orientation != nil {
             guard let layout, let orientation, ["tiles", "accordion"].contains(layout), ["h", "v"].contains(orientation) else { throw GridError.invalid("Invalid drop arrangement") }
         }
-        try organize("Mover ventana") {
+        try organize("Mover ventana", moving: identity) {
             guard let live = self.windows.first(where: { $0.identity == identity }), let target = self.map.spaces.first(where: { $0.id == destinationID }) else { throw GridError.stale }
             self.recordUserPlaced([identity])
             if live.nativeFullscreen {
@@ -1913,13 +2011,14 @@ public final class DynamicEngine {
         }
         next.spaces[sourceIndex].dormant = false; next.spaces[sourceIndex].userCreated = true
         next.spaces[targetIndex].dormant = false; next.spaces[targetIndex].userCreated = true
+        next.spaces[targetIndex].createdForWindow = nil
         try next.validate(); state.dynamicMap = next
         markEdited(source.id); markEdited(target.id)
         recordUserPlaced([window.identity])
         return source.id
     }
     public func placeWindow(_ identity: WindowIdentity, in destinationID: String, group: Set<UInt32>, placement: WindowPlacement, expectedTarget: LayoutNode? = nil, expectedSourceWorkspace: String? = nil) throws {
-        try organize("Distribuir ventana") {
+        try organize("Distribuir ventana", moving: identity) {
             guard let live = self.windows.first(where: { $0.identity == identity }) else { throw GridError.invalid("La ventana ya no está disponible con el mismo dueño") }
             guard !live.nativeFullscreen, !live.floating else { throw GridError.invalid("Esta ventana es flotante o fullscreen; movela como ventana completa") }
             guard let target = self.map.spaces.first(where: { $0.id == destinationID }), target.nativeWindow == nil else { throw GridError.invalid("El espacio de destino ya no está disponible") }
@@ -1991,7 +2090,7 @@ public final class DynamicEngine {
     }
     public func reorderWindow(_ identity: WindowIdentity, before target: WindowIdentity) throws {
         guard identity != target else { return }
-        try organize("Ordenar ventanas") {
+        try organize("Ordenar ventanas", moving: identity) {
             guard let window = self.windows.first(where: { $0.identity == identity }), let other = self.windows.first(where: { $0.identity == target }),
                   !window.nativeFullscreen, !other.nativeFullscreen, let space = self.map.spaces.first(where: { $0.workspace == other.workspace && $0.nativeWindow == nil }) else { throw GridError.stale }
             guard !window.floating, !other.floating else { throw GridError.invalid("Mové las ventanas flotantes al casillero; su posición se conserva por separado") }
