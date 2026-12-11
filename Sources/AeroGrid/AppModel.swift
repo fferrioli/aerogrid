@@ -109,7 +109,11 @@ final class AppModel: ObservableObject {
         paused = try store.load(WindowManagerPreferences.self,name:"control.json")?.paused ?? false
         engine = try DynamicEngine(configuration: config, state: saved, backend: backend, store: store)
         if fixture == nil {
-            engine.newBootPlaceRestoreInterval = 300
+            // Without a kernel boot session to check the backend against, a backend restart could pass for a reboot.
+            if let boot = LoginSession.kernelBootSession() {
+                engine.verifiedBootSession = boot
+                engine.newBootPlaceRestoreInterval = 300
+            }
             if let login = LoginSession.consoleLoginDate() {
                 let deadline = login.addingTimeInterval(300)
                 engine.placeRestoreDeadline = Date() < deadline ? deadline : nil

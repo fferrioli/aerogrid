@@ -60,10 +60,59 @@ final class PlaceRestoreTests: XCTestCase {
     func testFirstSampleOfANewBootRestoresEvenLongAfterLogin() throws {
         // An automatic login after an update, then AeroGrid opened hours later: no login deadline applies.
         try useMarker("7E1C2A4B-0000-4000-8000-000000000001")
+        engine.verifiedBootSession = "new"
         try engine.refresh()
         XCTAssertEqual(try backend.windows(workspace: home.workspace), [101, 102])
         XCTAssertEqual(engine.map.placeRestore?.boot, "new")
         XCTAssertEqual(engine.map.placeRestore?.automaticUntil, clock.addingTimeInterval(300))
+    }
+
+    func testLateWindowNeverExtendsAnOpenLoginWindow() throws {
+        try useMarker("7E1C2A4B-0000-4000-8000-000000000001")
+        engine.placeRestoreDeadline = clock.addingTimeInterval(60)
+        try engine.refresh()
+        XCTAssertEqual(try backend.windows(workspace: home.workspace), [101, 102])
+        XCTAssertEqual(engine.placeRestoreDeadline, clock.addingTimeInterval(60))
+        XCTAssertNil(engine.map.placeRestore?.automaticUntil)
+    }
+
+    func testEmptyFirstSampleRecordsItsBootSoLaterWindowsStayPut() throws {
+        let windows = try XCTUnwrap(backend.model.screen.windows)
+        backend.model.setWindows([])
+        backend.model.screen.bootSession = "new"
+        try useMarker("7E1C2A4B-0000-4000-8000-000000000001")
+        try engine.refresh()
+        XCTAssertEqual(engine.map.placeRestore?.boot, "new")
+
+        clock.addTimeInterval(60 * 60)
+        backend.model.setWindows(windows)
+        try engine.refresh()
+        XCTAssertTrue(backend.model.windowMoves.isEmpty)
+        XCTAssertEqual(try backend.windows(workspace: other.workspace), [101, 102])
+    }
+
+    func testBackendBootThatDiffersFromTheKernelDoesNotOpenTheWindow() throws {
+        // A backend that could not read the kernel boot session reports a process-local identifier instead.
+        try useMarker("7E1C2A4B-0000-4000-8000-000000000001")
+        engine.verifiedBootSession = "kernel-boot"
+        try engine.refresh()
+        XCTAssertTrue(backend.model.windowMoves.isEmpty)
+        XCTAssertNil(engine.placeRestoreDeadline)
+    }
+
+    func testRestartStillSeesMovesMadeWhileTheControllerWasDown() throws {
+        backend.model.screen.backendSession = "backend-1"
+        try engine.refresh()
+        let away = config.grids[0].cells[0].workspace
+        try backend.model.move(window: 101, workspace: away)
+        backend.model.windowMoves.removeAll()
+
+        engine = try DynamicEngine(configuration: config, state: engine.state, backend: backend, now: { self.clock })
+        engine.placeRestoreDeadline = clock.addingTimeInterval(300)
+        try engine.refresh()
+        XCTAssertEqual(try backend.windows(workspace: away), [101])
+        XCTAssertEqual(try backend.windows(workspace: home.workspace), [102])
+        XCTAssertTrue(engine.map.placeRestore?.userPlaced.contains { $0.id == 101 } == true)
     }
 
     func testMissingOrLegacyMarkerDoesNotProveANewBoot() throws {
