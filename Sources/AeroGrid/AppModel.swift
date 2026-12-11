@@ -305,7 +305,9 @@ final class AppModel: ObservableObject {
                 }
                 if let error {
                     if self.message != error.localizedDescription { self.message = error.localizedDescription }
-                    if self.organizationError != self.message { self.organizationError = self.message }
+                    // A transient launch or polling error belongs to service status.
+                    // Keeping it as an organization error masks the recovered map indefinitely.
+                    if action.name != "refresh" && self.organizationError != self.message { self.organizationError = self.message }
                     if feedback && !self.overviewVisible { self.showHUD(self.message) }
                 } else {
                     if !self.backendReady { self.backendReady = true }

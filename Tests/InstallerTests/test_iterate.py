@@ -80,8 +80,12 @@ class IterationTests(unittest.TestCase):
             path.write_text(json.dumps({"dynamicMap": {"spaces": spaces}}))
             return iterate.arrangement(path)
         baseline = sample()
+        spaces[0].update(dormant=False, spanColumns=1, spanRows=1)
         spaces.reverse()
         self.assertEqual(baseline, sample())
+        spaces[1]["dormant"] = True
+        self.assertNotEqual(baseline, sample())
+        spaces[1]["dormant"] = False
         spaces[0].pop("nativeWindow")
         self.assertNotEqual(baseline, sample())
         spaces.pop(0)

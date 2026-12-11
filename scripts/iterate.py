@@ -46,7 +46,16 @@ def arrangement(path):
         raise RuntimeError("AeroGrid tiene una operación de organización pendiente.")
     keys = ("id", "workspace", "row", "column", "spanColumns", "spanRows", "preferredRole",
             "preferredDisplay", "boardID", "foldedRect", "nativeWindow", "dormant")
-    return {s["id"]: {key: s.get(key) for key in keys} for s in state["spaces"]}
+    result = {}
+    for space in state["spaces"]:
+        row = {key: space.get(key) for key in keys}
+        # Older maps omit false and unit spans. Match Space.isDormant and Space.rect.
+        row["dormant"] = bool(space.get("dormant") and not space.get("userCreated") and not space.get("nativeWindow"))
+        for key in ("spanColumns", "spanRows"):
+            if row[key] is None:
+                row[key] = 1
+        result[space["id"]] = row
+    return result
 
 
 def ready(health, paused):
@@ -124,17 +133,28 @@ def iterate(check_only):
         finally:
             subprocess.run(["/usr/bin/open", str(install.APPS / APP)], check=True, timeout=15)
         deadline = time.monotonic() + 30
+        matched_since = None
+        mismatch = False
         while time.monotonic() < deadline:
             try:
                 if (health_path.stat().st_mtime_ns > previous and ready(json.loads(health_path.read_text()), paused)
                         and service_ready(cli, paused)):
-                    if arrangement(state_path) != expected:
-                        raise RuntimeError(f"El mapa cambió después de iniciar. Revisá la copia en {install.BACKUPS}.")
-                    print(f"AeroGrid y su motor volvieron a responder. Se verificaron {len(expected)} espacios.")
-                    return
+                    # A partial first inventory can temporarily hide an occupied space.
+                    # Require a match across more than one controller refresh.
+                    mismatch = arrangement(state_path) != expected
+                    if not mismatch:
+                        matched_since = matched_since or time.monotonic()
+                        if time.monotonic() - matched_since >= 2.5:
+                            print(f"AeroGrid y su motor volvieron a responder. Se verificaron {len(expected)} espacios.")
+                            return
+                        time.sleep(0.5)
+                        continue
             except (OSError, ValueError, subprocess.SubprocessError):
                 pass
-            time.sleep(0.4)
+            matched_since = None
+            time.sleep(0.5)
+        if mismatch:
+            raise RuntimeError(f"El mapa cambió después de iniciar. Revisá la copia en {install.BACKUPS}.")
         raise RuntimeError("No se pudo confirmar la recuperación. Revisá AeroGrid y el respaldo indicado.")
 
 
