@@ -2,6 +2,8 @@
 """Reinstall already-built products on an approved development Mac, or fail closed."""
 import argparse
 import json
+import plistlib
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -19,6 +21,32 @@ def check_signatures(staged):
         after = install.designated_requirement(bundle)
         if not before or "certificate leaf" not in before or before != after:
             raise RuntimeError(f"{bundle.name}: la firma cambió o no es estable. No se cerró AeroGrid.")
+
+
+def check_revision(staged_app):
+    def revision(bundle):
+        info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+        value = info.get("AeroGridRevision")
+        if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{40}", value):
+            raise RuntimeError("No se pudo verificar la revisión. Se conserva la instalación actual.")
+        return value
+
+    installed = revision(install.APPS / APP)
+    candidate = revision(staged_app)
+    result = subprocess.run(["git", "-C", str(install.ROOT), "merge-base", "--is-ancestor", installed, candidate],
+                            capture_output=True, timeout=10)
+    if result.returncode:
+        raise RuntimeError(f"La compilación {candidate[:10]} no incluye la revisión instalada {installed[:10]}. "
+                           "Integrá esa revisión antes de instalar.")
+
+
+def arrangement(path):
+    state = json.loads(path.read_bytes())["dynamicMap"]
+    if state.get("pending"):
+        raise RuntimeError("AeroGrid tiene una operación de organización pendiente.")
+    keys = ("id", "workspace", "row", "column", "spanColumns", "spanRows", "preferredRole",
+            "preferredDisplay", "boardID", "foldedRect", "nativeWindow", "dormant")
+    return {s["id"]: {key: s.get(key) for key in keys} for s in state["spaces"]}
 
 
 def ready(health, paused):
@@ -67,6 +95,12 @@ def iterate(check_only):
     with tempfile.TemporaryDirectory(prefix=".aerogrid-iteration-", dir=install.APPS) as temporary:
         staged = install.stage_bundles(Path(temporary), identity)
         check_signatures(staged)
+        check_revision(next(bundle for bundle in staged if bundle.name == APP))
+        active = install.HOME / "Library/Caches/AeroGrid/LiveFixtures/active"
+        if active.is_symlink() or active.exists():
+            raise RuntimeError("Hay una sesión de pruebas en curso. Se conserva la instalación actual.")
+        state_path = install.SUPPORT / "state.json"
+        arrangement(state_path)
         config = json.loads(config_path.read_text())
         if config.get("backendPath") != str(cli):
             raise RuntimeError("La configuración no usa el motor incluido.")
@@ -75,13 +109,14 @@ def iterate(check_only):
         paused = health.get("paused") is True
         if not ready(health, paused) or not service_ready(cli, paused):
             raise RuntimeError("Revisá la sesión, los permisos y el estado del motor antes de instalar.")
-        print("Firmas, configuración, permisos y motor verificados.")
+        print("Revisión, firmas, mapa, configuración, permisos y motor verificados.")
         if check_only:
             return
         try:
             quit_controller()
             if json.loads(config_path.read_text()) != config:
                 raise RuntimeError("La configuración cambió durante el cierre.")
+            expected = arrangement(state_path)
             previous = health_path.stat().st_mtime_ns
             install.ensure_apps_stopped()
             install.commit_install(staged, config, None, None, None, bundles_only=True)
@@ -93,7 +128,9 @@ def iterate(check_only):
             try:
                 if (health_path.stat().st_mtime_ns > previous and ready(json.loads(health_path.read_text()), paused)
                         and service_ready(cli, paused)):
-                    print("AeroGrid y su motor volvieron a responder con el estado anterior.")
+                    if arrangement(state_path) != expected:
+                        raise RuntimeError(f"El mapa cambió después de iniciar. Revisá la copia en {install.BACKUPS}.")
+                    print(f"AeroGrid y su motor volvieron a responder. Se verificaron {len(expected)} espacios.")
                     return
             except (OSError, ValueError, subprocess.SubprocessError):
                 pass

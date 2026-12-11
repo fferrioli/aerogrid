@@ -1,4 +1,6 @@
 import json
+import plistlib
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -57,10 +59,39 @@ class IterationTests(unittest.TestCase):
         self.assertTrue(iterate.ready(paused, True))
         self.assertFalse(iterate.ready(paused, False))
 
+    def testDivergedMissingOrOlderCommitCannotReplaceTheLiveVersion(self):
+        installed = install.APPS / iterate.APP
+        candidate = self.staged[0]
+        for path, revision in [(installed, "a" * 40), (candidate, "b" * 40)]:
+            (path / "Contents").mkdir()
+            (path / "Contents/Info.plist").write_bytes(plistlib.dumps({"AeroGridRevision": revision}))
+        for code in [1, 128]:
+            with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], code)) as run:
+                with self.assertRaisesRegex(RuntimeError, "no incluye"):
+                    iterate.check_revision(candidate)
+                self.assertEqual(run.call_args.args[0][-4:], ["merge-base", "--is-ancestor", "a" * 40, "b" * 40])
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
+            iterate.check_revision(candidate)
+
+    def testMapCheckDetectsLostFullscreenAndGeometryButIgnoresOrdering(self):
+        path = install.SUPPORT / "state.json"
+        spaces = [{"id": "one", "column": 1}, {"id": "two", "nativeWindow": {"id": 16}}]
+        def sample():
+            path.write_text(json.dumps({"dynamicMap": {"spaces": spaces}}))
+            return iterate.arrangement(path)
+        baseline = sample()
+        spaces.reverse()
+        self.assertEqual(baseline, sample())
+        spaces[0].pop("nativeWindow")
+        self.assertNotEqual(baseline, sample())
+        spaces.pop(0)
+        self.assertNotEqual(baseline, sample())
+
     def testPreflightLeavesLiveAppsAndFilesAlone(self):
         with patch.object(install, "signing_identity", return_value="1"), \
                 patch.object(install, "stage_bundles", return_value=self.staged), \
                 patch.object(install, "designated_requirement", return_value="certificate leaf"), \
+                patch.object(iterate, "check_revision"), patch.object(iterate, "arrangement"), \
                 patch.object(install, "validate_configuration"), patch.object(iterate, "service_ready", return_value=True), \
                 patch.object(iterate, "quit_controller") as quit_app, patch.object(iterate.subprocess, "run") as run:
             iterate.iterate(True)

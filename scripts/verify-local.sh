@@ -8,7 +8,7 @@ if [[ $# -gt 1 || ( $# -eq 1 && "${1:-}" != --install ) ]]; then
 fi
 zsh scripts/build.sh
 swift test
-for suite in InstallerTests UpdateTests RecoveryTests; do
+for suite in InstallerTests UpdateTests RecoveryTests LiveSmokeTests; do
     python3 -m unittest discover -s "Tests/$suite" -v
 done
 mkdir -p dist/verification

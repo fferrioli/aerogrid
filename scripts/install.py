@@ -142,7 +142,7 @@ def commit_install(staged, configuration, aerospace_path, updated, manifest, ini
     manifest_path = SUPPORT / "installation.json"
     files = [config_path, manifest_path]
     if bundles_only:
-        files.extend([SUPPORT / "state.json", SUPPORT / "control.json"])
+        files.extend(SUPPORT / name for name in ("state.json", "control.json", "setups.json"))
     if aerospace_path is not None:
         files.append(aerospace_path)
     prior_files = {path: path.read_bytes() if path.exists() else None for path in files}
