@@ -30,7 +30,7 @@ AeroGrid is a native macOS menu bar app built around a bundled, modified [AeroSp
 |---|---|
 | 🧭 **Navigate in every direction** | Swipe left, right, up, or down. Hold contact to explore the map, then lift to open your selection. |
 | 🪄 **Organize visually** | Open a floating overview with a menu bar click or a brief hover at the top center of the screen. Drag app cards between spaces. |
-| 🧩 **See the arrangement** | Each space shows app icons in their actual split or stacked layout. Titles reflect the apps inside. |
+| 🧩 **See the arrangement** | See app icons or optional window snapshots in the actual split or stacked layout. Enlarge the selected window in search. |
 | 📦 **Move whole setups** | Drag a space by its header to move or reorder it while keeping its apps and arrangement together. Undo organization changes. |
 | 🖥️ **Work across displays** | Navigate only the display under your pointer or move all displays together. Each connected display has its own board. |
 | 🔌 **Unplug without losing your place** | Parallel app groups become neighboring spaces on the laptop. Existing stacks stay together. Reconnect to restore unchanged groups. |
@@ -117,6 +117,10 @@ Click the menu bar icon to keep **Tus espacios** open until you choose a space, 
 
 In **Tus espacios**, the arrow keys preview the next card and Return opens it. Click **Eliminar** on an empty card or select it with the arrows and press Delete. ⌘Z undoes the last change.
 
+For optional window images, click the eye in **Tus espacios → Activar vistas previas…** or use **Ajustes → Espacios → Mostrar vistas previas de las ventanas**. Allow **AeroGrid** in System Settings → Privacy & Security → Screen & System Audio Recording. Reopen AeroGrid if macOS asks. Only AeroGrid needs this optional permission. Use **Volver a comprobar** after granting access or **Mostrar solo íconos** to turn previews off immediately.
+
+Snapshots load when opening the map or holding a navigation gesture. They stay in memory while the panel is open. No audio is captured. Use **Actualizar vistas previas** in the eye menu to refresh them. Search shows a larger snapshot of the selected result.
+
 Press ⌘F in the organizer to search all displays by app, window title or space name. Use ↑ and ↓ to select a result, Return to open it, or Escape to return to the map. Right-click a normal space header and choose **Renombrar…** to give it a permanent name and keep its place when empty. **Usar nombre automático** switches the title back to the apps inside.
 
 Click **+** to reserve a space, or drop a window on **+** to make a temporary one. Moving the last window out also removes its temporary card when the inventory confirms it is safe. Use **Conservar cuando quede vacío** in the card menu to keep it. Existing cards keep their previous behavior. Closing an app alone never triggers this removal.
@@ -155,7 +159,7 @@ AeroGrid is an experimental personal project. Core navigation, visual organizati
 
 Current limits:
 
-- The overview uses app icons and layout drawings. Live screenshot thumbnails are not implemented.
+- Previews are still images. Unavailable, protected or offscreen windows may show an icon or a blank image. The board loads up to 48 windows per panel. Search can preview any selected window individually.
 - Dragging happens inside the overview. Dragging a real desktop window into the camera area is not implemented.
 - Native fullscreen discovery and some gesture handling depend on private macOS APIs. System updates can affect them; a never-visited native fullscreen Space may need to be visited once.
 - Independent native fullscreen navigation requires **Displays have separate Spaces** in macOS.

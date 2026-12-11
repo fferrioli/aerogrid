@@ -107,15 +107,23 @@ struct OrganizerSearchView: View {
                 ContentUnavailableView("Sin resultados", systemImage: "magnifyingglass",
                                        description: Text("Probá con otro nombre o parte del título."))
             } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 3) {
-                            ForEach(results) { result in
-                                row(result, selected: result.id == selection?.id)
+                GeometryReader { geometry in
+                    HStack(spacing: 10) {
+                        ScrollViewReader { proxy in
+                            ScrollView {
+                                LazyVStack(spacing: 3) {
+                                    ForEach(results) { result in
+                                        row(result, selected: result.id == selection?.id)
+                                    }
+                                }
                             }
+                            .onChange(of: selection?.id) { if let id = selection?.id { proxy.scrollTo(id) } }
+                        }
+                        if model.previewPreferences.active && geometry.size.width >= 640 {
+                            SearchWindowPreview(selection: selection, open: model.openResult)
+                                .frame(width: geometry.size.width * 0.52)
                         }
                     }
-                    .onChange(of: selection?.id) { if let id = selection?.id { proxy.scrollTo(id) } }
                 }
             }
             Divider()

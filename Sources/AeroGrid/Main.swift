@@ -414,6 +414,11 @@ struct AeroGridMain {
             catch { fputs("\(error.localizedDescription)\n",stderr); exit(1) }
             return
         }
+        if args == ["--verify-window-preview"] {
+            do { try OrganizerPreview.verifyCapture() }
+            catch { fputs("\(error.localizedDescription)\n", stderr); exit(1) }
+            return
+        }
         if args.first == "--preview-organizer" {
             do { try OrganizerSandbox.run() } catch { fputs("\(error.localizedDescription)\n",stderr); exit(1) }
             return
@@ -425,8 +430,9 @@ struct AeroGridMain {
             return
         }
         if args.first == "--render-organizer" {
-            guard args.count == 2 || (args.count == 3 && ["--merge", "--search"].contains(args[2])) else { fputs("Usage: --render-organizer PATH [--merge|--search]\n", stderr); exit(1) }
-            do { try OrganizerPreview.render(to: URL(fileURLWithPath: args[1]), merge: args.last == "--merge", search: args.last == "--search") }
+            guard args.count == 2 || (args.count == 3 && ["--merge", "--search", "--thumbnails", "--search-preview"].contains(args[2])) else { fputs("Usage: --render-organizer PATH [--merge|--search|--thumbnails|--search-preview]\n", stderr); exit(1) }
+            do { try OrganizerPreview.render(to: URL(fileURLWithPath: args[1]), merge: args.last == "--merge", search: args.last == "--search" || args.last == "--search-preview",
+                                          thumbnails: args.last == "--thumbnails" || args.last == "--search-preview") }
             catch { fputs("\(error.localizedDescription)\n", stderr); exit(1) }
             return
         }

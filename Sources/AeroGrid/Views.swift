@@ -166,6 +166,7 @@ struct SettingsView: View {
                     Text("Largo · 1 s").tag(1.0)
                 }
             }
+            PreviewSettings(preferences: model.previewPreferences)
             Button("Abrir organizador") { model.showOverview?() }.disabled(model.paused || model.pauseChanging)
         }
         Section("Pantallas") {

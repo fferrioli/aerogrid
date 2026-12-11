@@ -47,6 +47,8 @@ final class AppModel: ObservableObject {
     private let backend: AeroSpaceBackend
     private let management: WindowManagerControl
     private var isPreview = false
+    var previewSource: PreviewSession.Discover = WindowCapture.discover
+    @MainActor lazy var previewPreferences = PreviewPreferences(defaults: isPreview ? nil : .standard)
     private let input: GestureInput
     private let queue = DispatchQueue(label: "AeroGrid.engine", qos: .userInitiated)
     private var timer: DispatchSourceTimer?

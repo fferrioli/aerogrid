@@ -4,6 +4,8 @@ import GridCore
 
 struct OverviewView: View {
     @ObservedObject var model: AppModel
+    @State private var previews = PreviewSession()
+    @State private var previewRevision = 0
     @State private var displayID: String
     @State private var movingSpace: String?
     @State private var savingSetup = false
@@ -43,6 +45,7 @@ struct OverviewView: View {
                 }.menuStyle(.borderlessButton).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 190, alignment: .leading)
             }
             Spacer(minLength: 0)
+            PreviewControls(preferences: model.previewPreferences, session: previews) { previewRevision += 1 }
             Button { model.beginSearch() } label: { Label("Buscar", systemImage: "magnifyingglass").frame(width: 24, height: 26) }
                 .help("Buscar apps, ventanas y espacios (⌘F)").keyboardShortcut("f", modifiers: .command).disabled(choosing)
             Menu {
@@ -121,6 +124,7 @@ struct OverviewView: View {
             if let search = model.organizerSearch { OrganizerSearchView(model: model, search: search) }
             else { board }
         }
+        .windowPreviews(previews, model: model, request: PreviewRequest(model: model, displays: displays, revision: previewRevision))
         .onAppear { model.resizeOverview?(preferredSize) }
         .onChange(of: preferredSize) { model.resizeOverview?(preferredSize) }
     }
@@ -230,7 +234,7 @@ struct OverviewView: View {
             }
     }
     private var preferredSize: CGSize {
-        if model.organizerSearch != nil { return MapPresentation.searchSize }
+        if model.organizerSearch != nil { return model.previewPreferences.active ? MapPresentation.searchWithPreview : MapPresentation.searchSize }
         var size = MapPresentation.panelSize(displays: displays, model: model, editable: true)
         if !model.missingBundleIDs.isEmpty { size.height += 38 }
         return size
@@ -554,6 +558,7 @@ private struct SpaceMiniCard: View {
 }
 
 struct SpatialHUDView: View {
+    @State private var previews = PreviewSession()
     @ObservedObject var model:AppModel
     let display:Display
     private var selectedID:String? { model.gestureSelection?.selected[display.id]?.spaceID }
@@ -577,6 +582,7 @@ struct SpatialHUDView: View {
                     .onChange(of:selectedID) { if let selectedID { proxy.scrollTo(selectedID,anchor:.center) } }
             }
         }.padding(10).background(MapGlass())
+            .windowPreviews(previews, model: model, request: PreviewRequest(model: model, displays: [display]))
     }
 }
 
