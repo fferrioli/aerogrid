@@ -86,3 +86,9 @@ Cancellation terminates only the worker's own build process group. Failed prepar
 ## Platform boundaries
 
 Accessibility approval is required for both apps. Optional private macOS APIs are used for touch/native Space integration and can change between OS versions. Missing capabilities return bounded errors rather than silently disabling system protections. AeroGrid does not install a scripting addition or require changing SIP.
+
+### Window previews
+
+Only the controller uses ScreenCaptureKit. The opt-in preference and current screen capture authorization are independent. Permission prompts require a user action. Each visible organizer or navigation panel owns a cancellable snapshot session. Its request follows the displayed boards or one selected search result. The current space gets priority. The session discovers shareable windows once per request, validates window ID and owning PID, then takes individual images serially with no cursor or audio. The map caps work at 48 images of up to 512 pixels per side. Search requests one image of up to 960 pixels per side.
+
+Images are indexed by window ID, PID and boot identity and never enter the persisted model, logs or diagnostics. Closing the panel or changing the request invalidates outstanding results. Refresh is explicit, with no background stream or idle capture timer. Unavailable windows retain the existing icon and all actions.

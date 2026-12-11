@@ -71,9 +71,11 @@ struct MiniLayoutView: View {
         let image = ApplicationIcon.image(window)
         let single = spaceID != nil && windows.count == 1 && model?.spaces.first(where: { $0.id == spaceID })?.automaticName != false
         let side = max(0, min(single ? 58 : 40, size.width - 6, size.height - (single ? 6 : 20)))
-        let tile = VStack(spacing:3) {
-            Image(nsImage:image).resizable().scaledToFit().frame(width:side,height:side)
-            if !single && size.width > 62 && size.height > 53 { Text(window.appName).font(.caption).lineLimit(1) }
+        let tile = WindowThumbnail(window: window, size: size) {
+            VStack(spacing:3) {
+                Image(nsImage:image).resizable().scaledToFit().frame(width:side,height:side)
+                if !single && size.width > 62 && size.height > 53 { Text(window.appName).font(.caption).lineLimit(1) }
+            }
         }.frame(width:max(0,size.width),height:max(0,size.height))
             .background(LinearGradient(colors: [Color.primary.opacity(0.075), Color.primary.opacity(0.035)], startPoint: .top, endPoint: .bottom), in: MapPresentation.tile)
             .clipShape(MapPresentation.tile)

@@ -3,6 +3,7 @@ import GridCore
 
 /// Large, fixed-size mini screens; the viewport scrolls instead of shrinking their contents.
 enum MapPresentation {
+    static let searchWithPreview = CGSize(width: 864, height: 440)
     static let searchSize = CGSize(width: 540, height: 410)
     static let unit = CGSize(width:230,height:152)
     static var card: RoundedRectangle { RoundedRectangle(cornerRadius: 15, style: .continuous) }

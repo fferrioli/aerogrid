@@ -17,6 +17,8 @@ app=.build/release/AeroGrid
 "$app" --verify-status-menu dist/verification/menu.json
 "$app" --render-organizer dist/verification/organizer.png
 "$app" --render-organizer dist/verification/search.png --search
+"$app" --render-organizer dist/verification/thumbnails.png --thumbnails
+"$app" --render-organizer dist/verification/search-preview.png --search-preview
 for page in general spaces gestures advanced; do
     "$app" --render-settings "$page" "dist/verification/$page.png"
 done
