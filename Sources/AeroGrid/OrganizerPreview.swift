@@ -19,6 +19,7 @@ enum OrganizerPreview {
         // Match legacy workspace names so the preview uses exactly the same data path as the app.
         let model = try merge ? AppModel(preview:desktop,previewConfiguration:config) : OrganizerSandbox.model()
         defer { try? FileManager.default.removeItem(at: model.directory) }
+        model.showSettings = {}
         let content: AnyView
         if merge {
             let source = model.spaces.first { $0.workspace == config.grids[0].cells[4].workspace }!
@@ -30,8 +31,21 @@ enum OrganizerPreview {
             let preview = MergePreview(sourceID: source.id, targetID: target.id, sourceName: "Desarrollo", targetName: "Chat", sourceWindows: moving, targetWindows: existing, sourceLayout: sourceLayout, targetLayout: targetLayout, result: result)
             content = AnyView(MergePreviewView(model: model, preview: preview))
         } else { content = AnyView(OverviewView(model:model)) }
-        let view = NSHostingView(rootView: content)
         let size = merge ? CGSize(width:620,height:560) : MapPresentation.panelSize(displays:Array((model.desktop?.displays ?? []).prefix(1)),model:model,editable:true)
+        try render(content, size: size, to: url)
+    }
+
+    static func renderSettings(page: SettingsPage, to url: URL) throws {
+        NSApplication.shared.setActivationPolicy(.accessory)
+        let model = try OrganizerSandbox.model()
+        defer { try? FileManager.default.removeItem(at: model.directory) }
+        model.inputReady = true
+        model.message = "2 pantallas conectadas"
+        try render(AnyView(SettingsView(model: model, page: page)), size: CGSize(width: 900, height: 640), to: url)
+    }
+
+    private static func render(_ content: AnyView, size: CGSize, to url: URL) throws {
+        let view = NSHostingView(rootView: content)
         let window = NSWindow(contentRect: NSRect(origin:.zero,size:size), styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = view
         view.frame = NSRect(origin:.zero,size:size)

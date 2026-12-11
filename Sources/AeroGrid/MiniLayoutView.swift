@@ -70,10 +70,10 @@ struct MiniLayoutView: View {
     @ViewBuilder private func windowTile(_ window: WindowInfo, size: CGSize) -> some View {
         let image = ApplicationIcon.image(window)
         let tile = VStack(spacing:3) {
-            Image(nsImage:image).resizable().scaledToFit().frame(width:min(28,max(12,size.width-8)),height:min(28,max(12,size.height-8)))
-            if size.width > 62 && size.height > 53 { Text(window.appName).font(.system(size:10)).lineLimit(1) }
+            Image(nsImage:image).resizable().scaledToFit().frame(width:min(38,max(12,size.width-8)),height:min(38,max(12,size.height-20)))
+            if size.width > 62 && size.height > 53 { Text(window.appName).font(.caption).lineLimit(1) }
         }.frame(width:max(0,size.width),height:max(0,size.height))
-            .background(Color.accentColor.opacity(0.09),in:RoundedRectangle(cornerRadius:5))
+            .background(Color.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:5))
             .contentShape(Rectangle()).help("\(window.appName) · \(window.title)")
             .onTapGesture { onOpen?(window) }
             .accessibilityLabel("\(window.appName), \(window.title)")
