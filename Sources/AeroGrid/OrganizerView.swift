@@ -9,6 +9,8 @@ struct OverviewView: View {
     @State private var savingSetup = false
     @State private var renamingSetup: String?
     @State private var setupName = ""
+    @State private var renamingSpace: String?
+    @State private var spaceName = ""
     @State private var mergingSpace: String?
     @State private var movingWindow: WindowIdentity?
     @State private var detail: Space?
@@ -41,6 +43,8 @@ struct OverviewView: View {
                 }.menuStyle(.borderlessButton).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 190, alignment: .leading)
             }
             Spacer(minLength: 0)
+            Button { model.beginSearch() } label: { Label("Buscar", systemImage: "magnifyingglass").frame(width: 24, height: 26) }
+                .help("Buscar apps, ventanas y espacios (⌘F)").keyboardShortcut("f", modifiers: .command).disabled(choosing)
             Menu {
                 ForEach(model.setups, id: \.id) { setup in
                     Menu(setup.name) {
@@ -113,8 +117,24 @@ struct OverviewView: View {
     }
 
     var body: some View {
+        Group {
+            if let search = model.organizerSearch { OrganizerSearchView(model: model, search: search) }
+            else { board }
+        }
+        .onAppear { model.resizeOverview?(preferredSize) }
+        .onChange(of: preferredSize) { model.resizeOverview?(preferredSize) }
+    }
+
+    private var board: some View {
         VStack(spacing: 6) {
             header
+            .alert("Nombre del espacio", isPresented: Binding(get: { renamingSpace != nil }, set: { if !$0 { renamingSpace = nil } })) {
+                TextField("Nombre", text: $spaceName)
+                Button("Guardar") {
+                    if let id = renamingSpace { model.renameSpace(id, name: spaceName) }
+                }.disabled(!(1...120).contains(spaceName.trimmingCharacters(in: .whitespacesAndNewlines).count))
+                Button("Cancelar", role: .cancel) {}
+            } message: { Text("El espacio conservará su nombre y su lugar aunque quede vacío.") }
             .alert("Guardar setup", isPresented: $savingSetup) {
                 TextField("Nombre", text: $setupName)
                 Button("Guardar") { let name = setupName.trimmingCharacters(in: .whitespaces); if !name.isEmpty { model.saveSetup(name: name) } }
@@ -153,7 +173,7 @@ struct OverviewView: View {
                                 VStack(alignment:.leading,spacing:8) {
                                     if displays.count > 1 { Label(display.builtin ? "MacBook" : display.name,systemImage:"display").font(.caption.weight(.medium)).foregroundStyle(.secondary) }
                                     SpatialBoardView(model:model,display:display,unit:MapPresentation.unit,editable:true,choosing:choosing,allowVacancies:mergingSpace == nil,
-                                        open: { space in select(space,on:display) },
+                                        open: { space, window in select(space, on: display, focusing: window) },
                                         menu: choosing ? nil : { space in AnyView(spaceMenu(space)) },
                                         vacancy: { row,column in
                                             if let movingSpace { model.setSpaceRect(movingSpace,SpaceRect(row:row,column:column,width:model.projectedSpaces.first { $0.id == movingSpace }?.rect.width ?? 1,height:model.projectedSpaces.first { $0.id == movingSpace }?.rect.height ?? 1),displayID:display.id) }
@@ -180,16 +200,21 @@ struct OverviewView: View {
             footer
         }.padding(.horizontal, 14).padding(.vertical, 10).frame(minWidth: 402, minHeight: 180)
             .background(MapGlass())
-            .onAppear { if let target = model.targetDisplay(), model.desktop?.displays.contains(where: { $0.id == target }) == true { displayID = target } }
+            .onAppear {
+                if displays.isEmpty { displayID = model.targetDisplay() ?? model.desktop?.displays.first?.id ?? "" }
+            }
             .onChange(of:model.desktop?.topology) {
                 cancelSelection()
                 let available = model.desktop?.displays ?? []
                 displayID = available.first { $0.id == model.targetDisplay() }?.id ?? available.first?.id ?? ""
             }
-            .onAppear { model.resizeOverview?(preferredSize) }
-            .onChange(of:preferredSize) { model.resizeOverview?(preferredSize) }
             .onChange(of:isEditing) { model.editingOrganization = isEditing; model.keyboardSelection = nil }
-            .onChange(of: model.projectedSpaces) { model.keyboardSelection = nil }
+            .onChange(of: model.projectedSpaces) {
+                model.keyboardSelection = nil
+                if let detail, !model.spaces.contains(where: { $0.id == detail.id && !$0.isDormant && $0.nativeWindow == nil }) {
+                    self.detail = nil
+                }
+            }
             .onChange(of: model.organizingDrag) { if model.organizingDrag { model.keyboardSelection = nil } }
             .onChange(of:model.organizationWindowToMove) { if let window = model.organizationWindowToMove { cancelSelection(); movingWindow = window; model.organizationWindowToMove = nil } }
             .onDisappear { model.endDrag(); model.editingOrganization = false }
@@ -205,21 +230,31 @@ struct OverviewView: View {
             }
     }
     private var preferredSize: CGSize {
+        if model.organizerSearch != nil { return MapPresentation.searchSize }
         var size = MapPresentation.panelSize(displays: displays, model: model, editable: true)
         if !model.missingBundleIDs.isEmpty { size.height += 38 }
         return size
     }
-    private var isEditing: Bool { savingSetup || renamingSetup != nil || detail != nil || choosing || model.mergePreview != nil || model.reunitePreview != nil }
+    private var isEditing: Bool { renamingSpace != nil || savingSetup || renamingSetup != nil || detail != nil || choosing || model.mergePreview != nil || model.reunitePreview != nil }
     private func cancelSelection() { movingSpace = nil; movingWindow = nil; mergingSpace = nil }
-    private func select(_ space: Space,on display: Display) {
+    private func select(_ space: Space, on display: Display, focusing window: WindowIdentity?) {
         if let source = movingSpace { model.moveSpace(source,to:space.id); cancelSelection() }
         else if let window = movingWindow { model.moveWindow(window,to:space.id); cancelSelection() }
         else if let source = mergingSpace { model.prepareMerge(source,into:space.id); cancelSelection() }
-        else { model.openSpace(space.id,displayID:display.id) }
+        else { model.openSpace(space.id, displayID: display.id, focusing: window) }
     }
     private func spaceMenu(_ space: Space) -> some View {
         Group {
             Button { movingSpace = space.id } label: { Label("Mover espacio…", systemImage: "arrow.up.and.down.and.arrow.left.and.right") }
+            if space.nativeWindow == nil {
+                Button {
+                    spaceName = space.automaticName == false ? space.name : ""
+                    renamingSpace = space.id
+                } label: { Label("Renombrar…", systemImage: "pencil") }
+                if space.automaticName == false {
+                    Button("Usar nombre automático") { model.useAutomaticName(space.id) }
+                }
+            }
             if space.createdForWindow == true {
                 Button { model.keepSpace(space.id) } label: { Label("Conservar cuando quede vacío", systemImage: "pin") }
             }
@@ -257,7 +292,7 @@ struct SpatialBoardView: View {
     var allowVacancies = true
     var selectedID: String?
     var originID: String?
-    var open: ((Space) -> Void)?
+    var open: ((Space, WindowIdentity?) -> Void)?
     var menu: ((Space) -> AnyView)?
     var vacancy: ((Int,Int) -> Void)?
     @State private var resize: (id:String,rect:SpaceRect)?
@@ -306,7 +341,7 @@ struct SpatialBoardView: View {
             if editable {
                 SpaceMoveSurface(model:model,headers:spaces.map { space in
                     (space.id,CGRect(x:frame(space.rect).minX+8,y:frame(space.rect).minY+8,width:frame(space.rect).width-50,height:MapPresentation.headerHeight))
-                },open:{ id in if let space = spaces.first(where: { $0.id == id }) { open?(space) } },move:handleSpaceMove)
+                },open:{ id in if let space = spaces.first(where: { $0.id == id }) { open?(space, nil) } },move:handleSpaceMove)
             }
             if let target = spaceDrop, let edge = target.edge, let sourceID = model.draggedSpace,
                let plan = try? SpaceInsertion.plan(spaces:insertionMembers(sourceID),sourceID:sourceID,targetID:target.id,edge:edge,
@@ -389,7 +424,7 @@ struct SpatialBoardView: View {
         let symbols: [Direction: String] = [.left: "←", .right: "→", .up: "↑", .down: "↓"]
         let badge = Direction.allCases.compactMap { neighbors[$0] == space.id ? symbols[$0] : nil }.joined(separator: " ")
         return SpaceMiniCard(model:model,space:space,editable:editable,choosing:choosing,chosen:chosen == space.id,origin:(originID ?? current) == space.id && chosen != space.id,badge:badge,
-            open:{ open?(space) },menu:menu?(space),resize:{ rect,ended in
+            open:{ open?(space, $0) },menu:menu?(space),resize:{ rect,ended in
                 if ended {
                     if rect != space.rect && fits(rect,except:space.id) { model.setSpaceRect(space.id,rect) }
                     resize = nil; model.organizingDrag = false
@@ -408,7 +443,7 @@ private struct SpaceMiniCard: View {
     let chosen: Bool
     let origin: Bool
     let badge: String
-    let open: () -> Void
+    let open: (WindowIdentity?) -> Void
     let menu: AnyView?
     let resize: (SpaceRect,Bool) -> Void
     let unit: CGSize
@@ -441,10 +476,10 @@ private struct SpaceMiniCard: View {
                 emptyTile
             } else {
                 MiniLayoutView(snapshot:model.layout(space),windows:model.windows(in:space),model:editable ? model : nil,spaceID:space.id,onOpen:{ window in
-                    open(); if editable && !choosing { model.focusWindow(window.identity) }
+                    open(window.identity)
                 })
                 .clipShape(MapPresentation.tile)
-                .contentShape(MapPresentation.tile).onTapGesture(perform: open)
+                .contentShape(MapPresentation.tile).onTapGesture { open(nil) }
             }
         }
         .padding(8)
@@ -469,7 +504,7 @@ private struct SpaceMiniCard: View {
     private var emptyTile: some View {
         ZStack {
             MapPresentation.tile.strokeBorder(.secondary.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                .contentShape(MapPresentation.tile).onTapGesture(perform: open)
+                .contentShape(MapPresentation.tile).onTapGesture { open(nil) }
             VStack(spacing: 8) {
                 if editable {
                     Label(choosing ? "Elegir este espacio" : model.draggedWindow == nil ? "Arrastrá una app acá" : "Soltá para mover", systemImage: "rectangle.dashed")
@@ -511,7 +546,7 @@ private struct SpaceMiniCard: View {
         }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.leading).contentShape(Rectangle())
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(.isButton)
-            .accessibilityAction { open() }
+            .accessibilityAction { open(nil) }
             .accessibilityLabel("Espacio completo: \(model.displayName(space))")
             .accessibilityValue(chosen ? "Seleccionado" : origin ? "Actual" : "")
             .help(editable ? "Arrastrá este encabezado: bordes para insertar, centro para intercambiar" : model.displayName(space))
@@ -542,40 +577,6 @@ struct SpatialHUDView: View {
                     .onChange(of:selectedID) { if let selectedID { proxy.scrollTo(selectedID,anchor:.center) } }
             }
         }.padding(10).background(MapGlass())
-    }
-}
-
-private struct LayoutEditorView: View {
-    @ObservedObject var model:AppModel
-    let space:Space
-    let close:()->Void
-    @State private var incoming:UInt32 = 0
-    @State private var target:UInt32 = 0
-    @State private var placement:GridCore.WindowPlacement = .right
-    private var all:[WindowInfo] { (model.desktop?.windows ?? []).filter { !$0.nativeFullscreen && !$0.floating } }
-    var body: some View {
-        VStack(alignment:.leading,spacing:16) {
-            HStack { Text(model.displayName(space)).font(.headline); Spacer(); Button("Listo",action:close) }
-            MiniLayoutView(snapshot:model.layout(space),windows:model.windows(in:space),model:model,spaceID:space.id)
-                .frame(width:500,height:270)
-            Text("Arrastrá al borde de una app para dividir el grupo o al centro para apilar.").font(.caption).foregroundStyle(.secondary)
-            HStack {
-                Button("Lado a lado") { model.arrange(space.id,layout:"tiles",orientation:"h") }
-                Button("Vertical") { model.arrange(space.id,layout:"tiles",orientation:"v") }
-                Button("Apiladas") { model.arrange(space.id,layout:"accordion",orientation:"h") }
-            }
-            Divider()
-            Text("También podés elegir con clics").font(.caption.weight(.medium))
-            Picker("Mover",selection:$incoming) { Text("Elegí una ventana").tag(UInt32(0)); ForEach(all) { Text("\($0.appName) · \($0.title)").tag($0.id) } }
-            Picker("Respecto de",selection:$target) { Text("Elegí destino").tag(UInt32(0)); ForEach(model.windows(in:space).filter { !$0.floating && $0.id != incoming }) { Text("\($0.appName) · \($0.title)").tag($0.id) } }
-            HStack {
-                Picker("Posición",selection:$placement) { ForEach(GridCore.WindowPlacement.allCases,id: \.self) { Text($0.label).tag($0) } }.labelsHidden()
-                Button("Aplicar") {
-                    if let window = all.first(where: { $0.id == incoming }) { model.placeWindow(window.identity,in:space.id,group:[target],placement:placement) }
-                }.disabled(incoming == 0 || target == 0 || incoming == target)
-                Button("Extraer a nuevo espacio") { if let window = all.first(where: { $0.id == incoming }) { model.createSpace(near:space.id,moving:window.identity) } }.disabled(incoming == 0)
-            }
-        }.padding(24).frame(width:550)
     }
 }
 

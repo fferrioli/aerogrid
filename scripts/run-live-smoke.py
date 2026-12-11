@@ -11,6 +11,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dynamic", action="store_true", help="Exercise controller organization using the live backend")
+    mode.add_argument("--organizer", action="store_true", help="Verify temporary spaces and Undo with three disposable windows")
     mode.add_argument("--recover", action="store_true", help="Restore the desktop and clear an interrupted fixture session")
     parser.add_argument("--normal-only", action="store_true", help="Skip the dynamic smoke's native fullscreen assertions")
     args = parser.parse_args()
@@ -33,15 +34,16 @@ def main():
         return min(candidates, key=lambda d: d["builtin"])
 
     with fixture_session(choose_display) as session:
-        if args.dynamic:
+        if args.dynamic or args.organizer:
+            scenario = "organizer" if args.organizer else "dynamic"
             options = ["--normal-only"] if args.normal_only else []
-            verifier = session.start_verifier("--verify-dynamic-fixtures", *options)
+            verifier = session.start_verifier(f"--verify-{scenario}-fixtures", *options)
             try:
                 if verifier.wait(timeout=90):
-                    raise RuntimeError("Dynamic verification failed. See live-dynamic.txt and verifier.log in the private run directory")
+                    raise RuntimeError(f"{scenario} verification failed. See verifier.log in the private run directory")
             except subprocess.TimeoutExpired as error:
-                raise RuntimeError("Dynamic verification timed out") from error
-            print("PASS: dynamic verification finished. See live-dynamic.txt in the private run directory")
+                raise RuntimeError(f"{scenario} verification timed out") from error
+            print(f"PASS: {scenario} verification finished")
         else:
             verify(session)
 

@@ -118,7 +118,7 @@ enum PanelVerification {
         try require(queuedModel.paused && !queuedModel.pauseChanging,"A full action queue prevented pause")
         try require(queuedModel.spaces.count == queuedCount+1,"Queued organizations continued after pause was requested")
         try verifyOrganizer()
-        let report:[String:Any] = ["organizerKeyboardAndDelete":true,"pauseTakesPriorityOverQueuedOrganizations":true,"pauseResumeControlsEngine":true,"organizationBlockedWhilePaused":true,"settingsEditableWhilePaused":true,"pausePreferencePersisted":true,"onePanelWhileHeld":true,"sameWindowAcrossSteps":true,"noPanelAfterCommit":true,
+        let report:[String:Any] = ["organizerSearch":true,"organizerKeyboardAndDelete":true,"pauseTakesPriorityOverQueuedOrganizations":true,"pauseResumeControlsEngine":true,"organizationBlockedWhilePaused":true,"settingsEditableWhilePaused":true,"pausePreferencePersisted":true,"onePanelWhileHeld":true,"sameWindowAcrossSteps":true,"noPanelAfterCommit":true,
             "noPanelAfterFocus":true,"noDelayedQuickSwipePanel":true,"consecutiveQuickGesturesCommitted":true,"cancelPreservesCompletedQueue":true,"normalizedInvertedPacketsCommitted":true,"corroboratedReleaseCommitted":true,"heldCrossesSeveralNeighbors":true,"heldCommitsOnlyOnLift":true,"usesRealAppKitPanels":true,"usesRealPhysicalGestures":false,"writesUserState":false]
         try JSONSerialization.data(withJSONObject:report,options:[.prettyPrinted,.sortedKeys]).write(to:output,options:.atomic)
     }
@@ -135,10 +135,10 @@ enum PanelVerification {
             try? FileManager.default.removeItem(at: model.directory)
         }
         func spin() { RunLoop.current.run(until: Date().addingTimeInterval(0.2)) }
-        func key(_ code: UInt16) throws {
-            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+        func key(_ code: UInt16, text: String = "", flags: NSEvent.ModifierFlags = []) throws {
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
-                context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)
+                context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)
             else { throw GridError.stale }
             panel.sendEvent(event)
         }
@@ -153,6 +153,26 @@ enum PanelVerification {
         panel.orderFront(nil)
         spin()
         let visible = model.desktop?.visible
+        panel.makeKey()
+        try key(3, text: "f", flags: .command)
+        spin()
+        guard model.organizerSearch != nil else { throw GridError.invalid("Command-F did not open search") }
+        try key(17, text: "t")
+        spin()
+        guard let search = model.organizerSearch, search.query == "t" else { throw GridError.invalid("Typing did not reach the search field") }
+        try key(14, text: "e")
+        spin()
+        guard model.organizerSearch?.query == "te" else { throw GridError.invalid("Search dropped typed characters") }
+        try key(125)
+        guard model.organizerSearch?.selected != nil else { throw GridError.invalid("Arrow keys did not select a search result") }
+        try key(51, text: "\u{7f}")
+        spin()
+        guard model.organizerSearch?.query == "t", model.spaces.count == before + 1 else {
+            throw GridError.invalid("Delete inside search must edit text, never remove a card")
+        }
+        try key(53)
+        spin()
+        guard model.organizerSearch == nil, model.desktop?.visible == visible else { throw GridError.invalid("Escape did not return to the board") }
         try key(123) // left
         try key(51) // cannot delete a populated card
         try key(125)

@@ -69,7 +69,7 @@ struct MiniLayoutView: View {
     }
     @ViewBuilder private func windowTile(_ window: WindowInfo, size: CGSize) -> some View {
         let image = ApplicationIcon.image(window)
-        let single = spaceID != nil && windows.count == 1
+        let single = spaceID != nil && windows.count == 1 && model?.spaces.first(where: { $0.id == spaceID })?.automaticName != false
         let side = max(0, min(single ? 58 : 40, size.width - 6, size.height - (single ? 6 : 20)))
         let tile = VStack(spacing:3) {
             Image(nsImage:image).resizable().scaledToFit().frame(width:side,height:side)
@@ -101,7 +101,7 @@ struct MiniLayoutView: View {
     }
 }
 
-private enum ApplicationIcon {
+enum ApplicationIcon {
     static let cache = NSCache<NSString,NSImage>()
     static func image(_ window:WindowInfo) -> NSImage {
         let key = "\(window.bundleID):\(window.pid)" as NSString

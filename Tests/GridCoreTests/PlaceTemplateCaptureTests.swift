@@ -186,3 +186,15 @@ final class PlaceTemplateCaptureTests: XCTestCase {
         XCTAssertFalse(serialized.contains("Private App"))
     }
 }
+
+extension PlaceTemplateCaptureTests {
+    func testRenamingDoesNotEraseTemporarilyClosedApps() throws {
+        try engine.refresh()
+        let saved = try XCTUnwrap(templates(engine)[home.id])
+        backend.setWindows(try XCTUnwrap(backend.screen.windows).filter { $0.id != 3 })
+        try engine.renameSpace(home.id, name: "Trabajo")
+        XCTAssertEqual(try templates(engine)[home.id], saved)
+        try engine.undo()
+        XCTAssertEqual(try templates(engine)[home.id], saved)
+    }
+}

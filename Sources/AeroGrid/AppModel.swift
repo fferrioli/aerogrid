@@ -72,6 +72,7 @@ final class AppModel: ObservableObject {
     var organizationMenuOpen = false
     @Published var gestureSelection: NavigationSelection?
     @Published var keyboardSelection: NavigationSelection?
+    @Published var organizerSearch: OrganizerSearch?
     var organizerDisplayID: String?
     private var gestureScope: Scope?
     var diagnosticsDirectory: URL { directory.appendingPathComponent(DiagnosticLogFile.directoryName, isDirectory: true) }
@@ -274,7 +275,7 @@ final class AppModel: ObservableObject {
             // Polling can be skipped; user actions must survive a refresh already in progress.
             guard !coalesce else { return }
             guard control || pendingOperations.count < 8 else {
-                message = "Too many queued actions; wait for switching to finish"
+                message = "Esperá a que termine el cambio antes de continuar."
                 recordRejected(action, reason: "queueFull"); writeHealth(); completion?(GridError.unavailable(message))
                 return
             }
@@ -598,7 +599,7 @@ final class AppModel: ObservableObject {
             ?? "Pantalla activa"
         let action = binding.map { GestureOptions.name($0.action) } ?? "Sin asignar"
         if gestureSelection == nil { gestureMessage = "\(swipe.fingers) dedos · \(GestureOptions.modifier(swipe.modifiers)) · \(GestureOptions.direction(swipe.direction)) · \(displayName) · \(action)" }
-        guard !paused, !pauseChanging, !testingGestures, backendReady, let binding else { return }
+        guard !paused, !pauseChanging, !testingGestures, backendReady, organizerSearch == nil, !editingOrganization, !organizingDrag, !organizationMenuOpen, let binding else { return }
         switch binding.action {
         case "navigate": break // Contact sessions preview now and commit on explicit lift.
         case "next-grid": selectGrid(offset: 1, displayID: swipe.displayID)
@@ -650,7 +651,7 @@ final class AppModel: ObservableObject {
                 try engine.commitNavigation(selection)
             }
         case .step(let swipe):
-            guard !paused, !pauseChanging, !testingGestures, backendReady, !committingGesture, !organizingDrag, !editingOrganization, !organizationMenuOpen,
+            guard !paused, !pauseChanging, !testingGestures, backendReady, !committingGesture, !organizingDrag, !editingOrganization, organizerSearch == nil, !organizationMenuOpen,
                   let binding = configuration.bindings.first(where: { $0.fingers == swipe.fingers && $0.modifiers == swipe.modifiers && $0.direction == swipe.direction }),
                   binding.action == "navigate", let desktop, let map = state.dynamicMap else { return }
             do {
@@ -708,12 +709,15 @@ final class AppModel: ObservableObject {
         if let identity = space.nativeWindow { return (desktop?.windows ?? []).filter { $0.identity == identity } }
         return (desktop?.windows ?? []).filter { $0.workspace == space.workspace && !$0.nativeFullscreen }
     }
-    func openSpace(_ id: String, displayID: String?, feedback: Bool = true) {
-        perform("openSpace", cells: [id], display: displayID, feedback: feedback) { engine in
-            try engine.jump(cellID: id, displayID: displayID)
-            DispatchQueue.main.async { self.closeOverview?(false) }
+    func openSpace(_ id: String, displayID: String?, focusing window: WindowIdentity? = nil, feedback: Bool = true) {
+        perform("openSpace", cells: [id], display: displayID, window: window, feedback: feedback,
+                completion: { [weak self] error in
+                    if error == nil { self?.closeOverview?(false) }
+                }) { engine in
+            try engine.jump(cellID: id, displayID: displayID, focusing: window)
         }
     }
+    func useAutomaticName(_ id: String) { perform("useAutomaticName", cells: [id]) { try $0.useAutomaticName(id) } }
     func keepSpace(_ id: String) { perform("keepSpace", cells: [id]) { try $0.keepSpace(id) } }
     func removeEmptySpace(_ id: String) { perform("removeEmptySpace", cells: [id]) { try $0.removeEmptySpace(id) } }
     func renameSpace(_ id: String, name: String) { perform("renameSpace", cells: [id]) { try $0.renameSpace(id, name: name) } }
@@ -835,7 +839,7 @@ final class AppModel: ObservableObject {
         return geometry.filter { !$0.isDormant && (desktop.displays.count == 1 || ($0.preferredDisplay.map { $0 == display.id } ?? ($0.preferredRole == role))) }
     }
     func displayName(_ space: Space) -> String {
-        SpaceLabels.title(windows:windows(in:space))
+        space.automaticName == false ? space.name : SpaceLabels.title(windows: windows(in: space))
     }
     func layout(_ space: Space) -> LayoutSnapshot {
         if let identity = space.nativeWindow { return LayoutSnapshot(boot:identity.boot,tree:.root([LayoutNode(id:identity.id,pid:identity.pid)])) }

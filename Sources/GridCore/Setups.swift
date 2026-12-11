@@ -23,9 +23,10 @@ public struct SetupSpace: Codable, Equatable {
     public var preferredRole: String
     public var workspace: String
     public var template: PlaceTemplate?
+    public var automaticName: Bool?
 
     public init(spaceID: String, name: String, rect: SpaceRect, foldedRect: SpaceRect? = nil,
-                boardID: String? = nil, preferredRole: String, workspace: String, template: PlaceTemplate? = nil) {
+                boardID: String? = nil, preferredRole: String, workspace: String, template: PlaceTemplate? = nil, automaticName: Bool? = nil) {
         self.spaceID = spaceID
         self.name = name
         self.rect = rect
@@ -34,6 +35,7 @@ public struct SetupSpace: Codable, Equatable {
         self.preferredRole = preferredRole
         self.workspace = workspace
         self.template = template
+        self.automaticName = automaticName
     }
 }
 

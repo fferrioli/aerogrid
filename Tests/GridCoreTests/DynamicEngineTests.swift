@@ -13,6 +13,7 @@ final class MapBackend: Backend {
     var windowMoves: [UInt32] = []
     var failValidation: String?
     var failSnapshot: String?
+    var failNextRestore: String?
     var onSnapshot: ((String) -> Void)?
     var onRestore: ((String) -> Void)?
     var onMonitorFocus: ((Int) -> Void)?
@@ -67,6 +68,10 @@ final class MapBackend: Backend {
         return try saved.json()
     }
     func restore(workspace: String, snapshot: String) throws {
+        if failNextRestore == workspace {
+            failNextRestore = nil
+            throw GridError.unavailable("Injected one-shot restore failure")
+        }
         trees[workspace] = try LayoutSnapshot(json: snapshot)
         onRestore?(workspace)
     }
