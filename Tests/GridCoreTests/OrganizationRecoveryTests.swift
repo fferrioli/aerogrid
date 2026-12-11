@@ -14,6 +14,23 @@ extension DynamicEngineTests {
         XCTAssertFalse(engine.map.cursors.values.contains(id))
     }
 
+    func testSecondUndoAfterVisitingRestoredSingleWindowAcceptsMeasuredWidth() throws {
+        let window = try XCTUnwrap(backend.screen.windows?.first?.identity)
+        let id = try engine.createSpace(nearID: external.id, displayID: ultra.id, moving: window)
+        let card = try XCTUnwrap(engine.map.spaces.first { $0.id == id })
+        try engine.jump(cellID: id, displayID: ultra.id)
+        try engine.moveWindow(window, to: external.id)
+        try engine.undo()
+        try engine.jump(cellID: id, displayID: ultra.id, focusing: window)
+        backend.trees[card.workspace]?.tree.children?[0].weight = ultra.width
+        XCTAssertEqual(backend.trees[card.workspace]?.tree.children?.first?.weight, ultra.width)
+        try engine.undo()
+        try engine.refresh()
+        XCTAssertFalse(engine.map.spaces.contains { $0.id == id })
+        XCTAssertEqual(engine.currentSpace(on: ultra)?.id, external.id)
+        XCTAssertEqual(Set(try backend.windows(workspace: external.workspace)), [1, 2])
+    }
+
     func testUndoEmptyCreationKeepsRecentLayoutAndDoesNotMoveAnyWindows() throws {
         let id = try engine.createSpace(nearID: external.id, displayID: ultra.id)
         backend.trees[external.workspace]?.tree.children?[0].weight = 11
