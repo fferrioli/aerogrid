@@ -39,9 +39,17 @@ The ordinary controller drains pending work and quits while the installed backen
 
 Ctrl-C and termination trigger the same cleanup. If a runner is force-killed, or native restoration fails, reconnect the original displays and run `python3 scripts/run-live-smoke.py --recover` before restarting AeroGrid. Keep the recorded native Spaces available for recovery. Raw reports stay local. Run directories can be removed after recovery completes.
 
-To verify the installed diagnostics opt-out separately, disable **Record local window and Space diagnostics**, make an ordinary window change, and check that both history files remain byte-for-byte unchanged. Restart AeroGrid to confirm the toggle stays off. Turn it back on to check that the next observable state starts new checkpoints.
+To verify the installed diagnostics opt-out separately, disable **Registrar ubicación de ventanas y espacios**, make an ordinary window change, and check that both history files remain byte-for-byte unchanged. Restart AeroGrid to confirm the toggle stays off. Turn it back on to check that the next observable state starts new checkpoints.
 
 For frontend CPU changes, `AeroGrid --benchmark-idle REPORT.json` measures process CPU and model publications with visible settings, hidden settings, and no UI. It uses 12 fictional windows, a fake backend, and a deliberately frequent 0.5-second poll. Do not equate these short synthetic measurements with a long-running user's Activity Monitor reading. Unchanged polls must produce no UI publications; real focus/layout changes and corroborated release settlement must still propagate.
+
+## Repeatable local checks
+
+Run `zsh scripts/verify-local.sh` in a graphical Mac session. It builds release products, runs controller and Python suites, exercises the AppKit panel and menu with fixtures, and renders the organizer and each settings page to `dist/verification/`. Run the separate backend suite above for engine changes. Neither rendering nor synthetic input proves physical gestures.
+
+For a development Mac already running both locally signed apps with Accessibility approved, use `python3 scripts/iterate.py --check` after building. This signs and verifies temporary bundles, compares both designated requirements, validates configuration, checks health and queries the matching installed CLI. It leaves the running apps alone.
+
+To run the checks and reinstall, use `zsh scripts/verify-local.sh --install`. For an already verified build use `python3 scripts/iterate.py`. Keep the session unlocked and save pending settings. This path requests normal quit, waits for both owned executables to exit, backs up the installed apps and state, and replaces only the two bundles. It reopens AeroGrid even after a failed commit and requires a fresh health report and matching management state. It never invokes a permission reset or switches to ad-hoc signing. After a startup failure the backup remains available for inspection. Use the regular installer for initial setup or changes to rules, CLI links or installation metadata.
 
 ## Validate behavior on hardware
 

@@ -22,38 +22,88 @@ struct OverviewView: View {
         let all = model.desktop?.displays ?? []
         return displayID == "all" ? all : all.filter { $0.id == displayID }
     }
-    var body: some View {
-        VStack(spacing:8) {
-            HStack(spacing:10) {
-                Image(systemName:"square.grid.3x3").foregroundStyle(.secondary)
-                if (model.desktop?.displays.count ?? 0) > 1 {
-                    Menu {
-                        ForEach(model.desktop?.displays ?? [],id: \.id) { display in
-                            Button(display.builtin ? "MacBook" : display.name) { displayID = display.id }
-                        }
-                        Button("Ambas pantallas") { displayID = "all" }
-                    } label: { Text(displayID == "all" ? "Ambas pantallas" : displays.first.map { $0.builtin ? "MacBook" : $0.name } ?? "Tus espacios").lineLimit(1) }
-                        .menuStyle(.borderlessButton).fixedSize()
-                } else { Text("Tus espacios").font(.subheadline.weight(.medium)) }
-                Spacer()
+    private var choosing: Bool { movingSpace != nil || movingWindow != nil || mergingSpace != nil }
+    private var header: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "square.grid.3x3.fill").foregroundStyle(.tint).font(.title3)
+            Text("Tus espacios").font(.headline).lineLimit(1).fixedSize()
+            if (model.desktop?.displays.count ?? 0) > 1 {
+                Divider().frame(height: 16)
                 Menu {
-                    ForEach(model.setups, id: \.id) { setup in
-                        Menu(setup.name) {
-                            Button("Aplicar") { model.applySetup(id: setup.id) }
-                            Button("Renombrar…") { renamingSetup = setup.id; setupName = setup.name }
-                            Button("Borrar", role: .destructive) { model.deleteSetup(id: setup.id) }
-                        }
+                    ForEach(model.desktop?.displays ?? [], id: \.id) { display in
+                        Button(display.builtin ? "MacBook" : display.name) { displayID = display.id }
                     }
-                    if !model.setups.isEmpty { Divider() }
-                    Button("Guardar setup actual…") { savingSetup = true; setupName = "" }
-                } label: { Image(systemName:"rectangle.stack").frame(width:28,height:26).contentShape(Rectangle()) }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Setups: guardá esta organización con un nombre y volvé a ella cuando quieras")
-                Button { model.restorePlaces() } label: { Image(systemName:"square.grid.2x2").frame(width:28,height:26).contentShape(Rectangle()) }
-                    .disabled(model.state.dynamicMap?.placeTemplates?.isEmpty != false).help("Restaurar lugares: devuelve cada app a su espacio guardado")
-                Button { model.undoOrganization() } label: { Image(systemName:"arrow.uturn.backward").frame(width:28,height:26).contentShape(Rectangle()) }
-                    .disabled(model.state.dynamicMap?.undo.isEmpty != false).help("Deshacer organización")
-                Button { model.closeOverview?(true) } label: { Image(systemName:"xmark").frame(width:26,height:26).contentShape(Rectangle()) }.help("Cerrar")
-            }.buttonStyle(.plain)
+                    Divider()
+                    Button("Todas las pantallas") { displayID = "all" }
+                } label: {
+                    Text(displayID == "all" ? "Todas las pantallas" : displays.first.map { $0.builtin ? "MacBook" : $0.name } ?? "Pantalla")
+                        .lineLimit(1).truncationMode(.middle)
+                }.menuStyle(.borderlessButton).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 190, alignment: .leading)
+            }
+            Spacer(minLength: 0)
+            Menu {
+                ForEach(model.setups, id: \.id) { setup in
+                    Menu(setup.name) {
+                        Button("Aplicar") { model.applySetup(id: setup.id) }
+                        Button("Renombrar…") { renamingSetup = setup.id; setupName = setup.name }
+                        Button("Borrar", role: .destructive) { model.deleteSetup(id: setup.id) }
+                    }
+                }
+                if !model.setups.isEmpty { Divider() }
+                Button("Guardar setup actual…") { savingSetup = true; setupName = "" }
+            } label: { Image(systemName:"rectangle.stack").frame(width:28,height:26).contentShape(Rectangle()) }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Setups: guardá esta organización con un nombre y volvé a ella cuando quieras")
+                .disabled(choosing).accessibilityLabel("Setups")
+            Button { model.restorePlaces() } label: { Image(systemName:"square.grid.2x2").frame(width:28,height:26).contentShape(Rectangle()) }
+                .disabled(choosing || model.state.dynamicMap?.placeTemplates?.isEmpty != false).accessibilityLabel("Restaurar lugares").help("Restaurar lugares: devuelve cada app a su espacio guardado")
+            Button { model.undoOrganization() } label: { Label("Deshacer", systemImage: "arrow.uturn.backward").frame(width: 24, height: 26).contentShape(Rectangle()) }
+                .disabled(choosing || model.state.dynamicMap?.undo.isEmpty != false)
+                .keyboardShortcut("z", modifiers: .command).help("Deshacer organización")
+            if model.showSettings != nil {
+                Button { model.showSettings?() } label: { Label("Ajustes", systemImage: "gearshape").frame(width: 24, height: 26).contentShape(Rectangle()) }
+                    .help("Ajustes de AeroGrid").keyboardShortcut(",", modifiers: .command)
+            }
+            Button { model.closeOverview?(true) } label: { Label("Cerrar", systemImage: "xmark").frame(width: 24, height: 26).contentShape(Rectangle()) }.help("Cerrar")
+        }.labelStyle(.iconOnly).buttonStyle(.borderless).controlSize(.regular).frame(height: 32)
+    }
+
+    @ViewBuilder private var footer: some View {
+        HStack(spacing: 8) {
+            if choosing {
+                Text(mergingSpace != nil ? "Elegí otro espacio para ver la fusión." : "Elegí otro espacio o un + en el mapa.")
+                    .font(.callout.weight(.medium))
+                Spacer()
+                Button("Cancelar") { cancelSelection() }.keyboardShortcut(.cancelAction)
+            } else if !model.backendReady || displays.isEmpty {
+                Text(model.message).lineLimit(2).font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                Button("Recuperar") { model.recover() }
+            } else {
+                if let error = model.organizationError {
+                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).lineLimit(2).help(error)
+                    Button { model.organizationError = nil } label: { Label("Descartar aviso", systemImage: "xmark") }.labelStyle(.iconOnly)
+                } else {
+                    Label(model.organizingDrag ? "Soltá en un borde para dividir o insertar." : "Arrastrá una app o mové el espacio desde su encabezado.",
+                          systemImage: "hand.draw").foregroundStyle(.secondary).lineLimit(2)
+                }
+                Spacer(minLength: 4)
+                if displays.count > 1 {
+                    Menu("Nuevo espacio") {
+                        ForEach(displays, id: \.id) { display in
+                            Button(display.builtin ? "MacBook" : display.name) { model.createSpace(displayID: display.id) }
+                        }
+                    }.fixedSize()
+                } else if let display = displays.first {
+                    Button { model.createSpace(displayID: display.id) } label: { Label("Nuevo espacio", systemImage: "plus") }
+                        .buttonStyle(.borderedProminent).fixedSize()
+                }
+            }
+        }.font(.callout).frame(height: 32)
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            header
             .alert("Guardar setup", isPresented: $savingSetup) {
                 TextField("Nombre", text: $setupName)
                 Button("Guardar") { let name = setupName.trimmingCharacters(in: .whitespaces); if !name.isEmpty { model.saveSetup(name: name) } }
@@ -80,43 +130,50 @@ struct OverviewView: View {
                 .padding(.horizontal,8).padding(.vertical,5)
                 .background(RoundedRectangle(cornerRadius:6).fill(Color.secondary.opacity(0.1)))
             }
-            if movingSpace != nil || movingWindow != nil || mergingSpace != nil {
-                HStack {
-                    Text(mergingSpace != nil ? "Elegí dónde fusionar; vas a ver el resultado antes de confirmar" : "Elegí un destino o un + en el mapa").font(.caption)
-                    Spacer(); Button("Cancelar") { cancelSelection() }
-                }.padding(8).background(.tint.opacity(0.1),in:RoundedRectangle(cornerRadius:8))
-            }
-            ScrollView([.horizontal,.vertical]) {
-                HStack(alignment:.top,spacing:20) {
-                    ForEach(displays,id: \.id) { display in
-                        VStack(alignment:.leading,spacing:8) {
-                            if displays.count > 1 { Label(display.builtin ? "MacBook" : display.name,systemImage:"display").font(.caption.weight(.medium)).foregroundStyle(.secondary) }
-                            SpatialBoardView(model:model,display:display,unit:MapPresentation.unit,editable:true,
-                                open: { space in select(space,on:display) },
-                                menu: { space in AnyView(spaceMenu(space)) },
-                                vacancy: { row,column in
-                                    if let movingSpace { model.setSpaceRect(movingSpace,SpaceRect(row:row,column:column,width:model.projectedSpaces.first { $0.id == movingSpace }?.rect.width ?? 1,height:model.projectedSpaces.first { $0.id == movingSpace }?.rect.height ?? 1),displayID:display.id) }
-                                    else { model.createSpaceAt(row:row,column:column,moving:movingWindow,displayID:display.id) }
-                                    cancelSelection()
-                                })
+            Divider()
+            if displays.isEmpty {
+                ContentUnavailableView("Sin pantallas disponibles", systemImage: "display",
+                                       description: Text("Revisá el servicio de ventanas en Ajustes."))
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView([.horizontal,.vertical]) {
+                        HStack(alignment:.top,spacing:20) {
+                            ForEach(displays,id: \.id) { display in
+                                VStack(alignment:.leading,spacing:8) {
+                                    if displays.count > 1 { Label(display.builtin ? "MacBook" : display.name,systemImage:"display").font(.caption.weight(.medium)).foregroundStyle(.secondary) }
+                                    SpatialBoardView(model:model,display:display,unit:MapPresentation.unit,editable:true,choosing:choosing,allowVacancies:mergingSpace == nil,
+                                        open: { space in select(space,on:display) },
+                                        menu: choosing ? nil : { space in AnyView(spaceMenu(space)) },
+                                        vacancy: { row,column in
+                                            if let movingSpace { model.setSpaceRect(movingSpace,SpaceRect(row:row,column:column,width:model.projectedSpaces.first { $0.id == movingSpace }?.rect.width ?? 1,height:model.projectedSpaces.first { $0.id == movingSpace }?.rect.height ?? 1),displayID:display.id) }
+                                            else { model.createSpaceAt(row:row,column:column,moving:movingWindow,displayID:display.id) }
+                                            cancelSelection()
+                                        })
+                                }
+                            }
+                        }.frame(minWidth: 374, alignment: .center)
+                    }.scrollIndicators(.automatic)
+                        .onChange(of: displayID, initial: true) {
+                            if displays.count == 1, let display = displays.first, let current = model.currentSpace(on: display) {
+                                proxy.scrollTo(current.id, anchor: .center)
+                            }
                         }
-                    }
-                }.padding(0)
-            }.scrollIndicators(.hidden).defaultScrollAnchor(.topLeading)
-            HStack {
-                Text(model.organizationError ?? (model.backendReady ? "Agarrá ⠿ para mover un espacio · Soltá en un borde para insertarlo" : model.message))
-                    .font(.caption2).foregroundStyle(model.backendReady ? .secondary : Color.orange).lineLimit(2)
-                Spacer()
-                if let display = displays.first { Button { model.createSpace(displayID:display.id) } label: { Image(systemName:"plus") }.help("Nuevo espacio") }
+                }
             }
-        }.padding(10).frame(minWidth:300,minHeight:180)
+            Divider()
+            footer
+        }.padding(.horizontal, 14).padding(.vertical, 10).frame(minWidth: 402, minHeight: 180)
             .background(MapGlass())
             .onAppear { if let target = model.targetDisplay(), model.desktop?.displays.contains(where: { $0.id == target }) == true { displayID = target } }
-            .onChange(of:model.desktop?.topology) { cancelSelection(); displayID = model.targetDisplay() ?? model.desktop?.displays.first?.id ?? "" }
+            .onChange(of:model.desktop?.topology) {
+                cancelSelection()
+                let available = model.desktop?.displays ?? []
+                displayID = available.first { $0.id == model.targetDisplay() }?.id ?? available.first?.id ?? ""
+            }
             .onAppear { model.resizeOverview?(preferredSize) }
             .onChange(of:preferredSize) { model.resizeOverview?(preferredSize) }
             .onChange(of:isEditing) { model.editingOrganization = isEditing }
-            .onChange(of:model.organizationWindowToMove) { if let window = model.organizationWindowToMove { movingWindow = window; model.organizationWindowToMove = nil } }
+            .onChange(of:model.organizationWindowToMove) { if let window = model.organizationWindowToMove { cancelSelection(); movingWindow = window; model.organizationWindowToMove = nil } }
             .onDisappear { model.endDrag(); model.editingOrganization = false }
             .sheet(item:$detail) { space in LayoutEditorView(model:model,space:space,close:{ detail = nil }) }
             .sheet(item:$model.mergePreview) { MergePreviewView(model:model,preview:$0) }
@@ -129,8 +186,12 @@ struct OverviewView: View {
                 }.padding(24)
             }
     }
-    private var preferredSize:CGSize { MapPresentation.panelSize(displays:displays,model:model,editable:true) }
-    private var isEditing: Bool { detail != nil || movingSpace != nil || movingWindow != nil || mergingSpace != nil || model.mergePreview != nil || model.reunitePreview != nil }
+    private var preferredSize: CGSize {
+        var size = MapPresentation.panelSize(displays: displays, model: model, editable: true)
+        if !model.missingBundleIDs.isEmpty { size.height += 38 }
+        return size
+    }
+    private var isEditing: Bool { savingSetup || renamingSetup != nil || detail != nil || choosing || model.mergePreview != nil || model.reunitePreview != nil }
     private func cancelSelection() { movingSpace = nil; movingWindow = nil; mergingSpace = nil }
     private func select(_ space: Space,on display: Display) {
         if let source = movingSpace { model.moveSpace(source,to:space.id); cancelSelection() }
@@ -140,24 +201,28 @@ struct OverviewView: View {
     }
     private func spaceMenu(_ space: Space) -> some View {
         Group {
-            Button("Mover espacio…") { movingSpace = space.id }
-            if space.nativeWindow == nil { Button("Editar distribución…") { detail = space } }
-            if (model.desktop?.displays.count ?? 0) > 1 {
+            Button { movingSpace = space.id } label: { Label("Mover espacio…", systemImage: "arrow.up.and.down.and.arrow.left.and.right") }
+            if space.nativeWindow == nil { Button { detail = space } label: { Label("Editar distribución…", systemImage: "rectangle.split.2x1") } }
+            if space.nativeWindow == nil && (model.desktop?.displays.count ?? 0) > 1 {
                 Menu("Asignar a pantalla") {
                     ForEach(model.desktop?.displays ?? [],id: \.id) { display in Button(display.builtin ? "MacBook" : display.name) { model.assignSpace(space.id,displayID:display.id) } }
                 }
             }
-            if space.nativeWindow == nil && !model.windows(in:space).isEmpty { Button("Fusionar con…") { mergingSpace = space.id } }
+            if space.nativeWindow == nil && !model.windows(in:space).isEmpty { Button { mergingSpace = space.id } label: { Label("Fusionar con…", systemImage: "rectangle.on.rectangle") } }
             if let family = model.state.dynamicMap?.families.first(where: { $0.sourceID == space.id || $0.childIDs.contains(space.id) }) {
                 Button("Reunir grupo…") { model.prepareReunite(family.sourceID) }
             }
+            Divider()
             Menu("Tamaño del espacio") {
-                Button("Más ancho") { var rect = space.rect; rect.width += 1; model.setSpaceRect(space.id,rect) }
-                Button("Más alto") { var rect = space.rect; rect.height += 1; model.setSpaceRect(space.id,rect) }
-                Button("Menos ancho") { var rect = space.rect; rect.width = max(1,rect.width-1); model.setSpaceRect(space.id,rect) }
-                Button("Menos alto") { var rect = space.rect; rect.height = max(1,rect.height-1); model.setSpaceRect(space.id,rect) }
+                Button("Más ancho") { var rect = space.rect; rect.width += 1; model.setSpaceRect(space.id,rect) }.disabled(space.rect.width >= 64)
+                Button("Más alto") { var rect = space.rect; rect.height += 1; model.setSpaceRect(space.id,rect) }.disabled(space.rect.height >= 64)
+                Button("Menos ancho") { var rect = space.rect; rect.width = max(1,rect.width-1); model.setSpaceRect(space.id,rect) }.disabled(space.rect.width <= 1)
+                Button("Menos alto") { var rect = space.rect; rect.height = max(1,rect.height-1); model.setSpaceRect(space.id,rect) }.disabled(space.rect.height <= 1)
             }
-            if model.windows(in:space).isEmpty { Button("Eliminar vacío",role:.destructive) { model.removeEmptySpace(space.id) } }
+            if space.nativeWindow == nil && model.windows(in:space).isEmpty {
+                Divider()
+                Button(role: .destructive) { model.removeEmptySpace(space.id) } label: { Label("Eliminar espacio vacío", systemImage: "trash") }
+            }
         }
     }
 }
@@ -167,6 +232,8 @@ struct SpatialBoardView: View {
     let display: Display
     let unit: CGSize
     var editable = false
+    var choosing = false
+    var allowVacancies = true
     var selectedID: String?
     var originID: String?
     var open: ((Space) -> Void)?
@@ -183,10 +250,10 @@ struct SpatialBoardView: View {
     private var canvasSize:CGSize { MapPresentation.boardSize(spaces:spaces,editable:editable) }
     var body: some View {
         ZStack(alignment:.topLeading) {
-            if editable {
+            if editable && allowVacancies {
                 ForEach(outline.vacancies,id: \.self) { point in
                     Button { vacancy?(point.row,point.column) } label: { Image(systemName:"plus").font(.caption).foregroundStyle(.secondary.opacity(0.55)).frame(width:vacancyFrame(point).width,height:vacancyFrame(point).height).contentShape(Rectangle()) }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.plain).accessibilityLabel("Crear espacio en fila \(point.row + 1), columna \(point.column + 1)").help("Crear espacio acá")
                         .overlay {
                             WindowDropSurface(model:model,displayID:display.id,hover:{ placement in
                                 windowVacancy = placement == nil ? nil : point
@@ -306,7 +373,7 @@ struct SpatialBoardView: View {
     private func card(_ space: Space) -> some View {
         let current = selectedID ?? model.currentSpace(on:display)?.id
         let chosen = current == space.id
-        return SpaceMiniCard(model:model,space:space,editable:editable,chosen:chosen,origin:originID == space.id,badge:directionBadge(space),
+        return SpaceMiniCard(model:model,space:space,editable:editable,choosing:choosing,chosen:chosen,origin:originID == space.id,badge:directionBadge(space),
             open:{ open?(space) },menu:menu?(space),resize:{ rect,ended in
                 if ended {
                     if rect != space.rect && fits(rect,except:space.id) { model.setSpaceRect(space.id,rect) }
@@ -322,6 +389,7 @@ private struct SpaceMiniCard: View {
     @ObservedObject var model: AppModel
     let space: Space
     let editable: Bool
+    let choosing: Bool
     let chosen: Bool
     let origin: Bool
     let badge: String
@@ -334,16 +402,18 @@ private struct SpaceMiniCard: View {
     var body: some View {
         VStack(spacing:5) {
             HStack(spacing:4) {
-                header
+                if let menu {
+                    header.contextMenu { menu }
+                } else { header }
                 if editable, let menu {
                     Menu { menu } label: { Image(systemName:"ellipsis").frame(width:26,height:22).contentShape(Rectangle()) }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Acciones del espacio")
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Acciones del espacio").accessibilityLabel("Acciones de \(model.displayName(space))")
                 }
             }.frame(height:38)
             MiniLayoutView(snapshot:model.layout(space),windows:model.windows(in:space),model:editable ? model : nil,spaceID:space.id,onOpen:{ window in
-                open(); if editable { model.focusWindow(window.identity) }
+                open(); if editable && !choosing { model.focusWindow(window.identity) }
             })
-        }.padding(8).background(chosen ? Color.accentColor.opacity(0.16) : Color(nsColor:.windowBackgroundColor).opacity(0.22),in:RoundedRectangle(cornerRadius:10))
+        }.padding(8).background(chosen ? Color.accentColor.opacity(0.12) : Color(nsColor:.controlBackgroundColor).opacity(0.48),in:RoundedRectangle(cornerRadius:10))
             .overlay(RoundedRectangle(cornerRadius:10).stroke(chosen ? Color.accentColor : Color.secondary.opacity(origin ? 0.7 : 0.2),lineWidth:chosen ? 2 : 1))
             .contentShape(Rectangle()).onTapGesture(perform:open)
             .overlay {
@@ -371,13 +441,16 @@ private struct SpaceMiniCard: View {
                     ForEach(0..<3) { _ in HStack(spacing:2) { Circle().frame(width:3,height:3); Circle().frame(width:3,height:3) } }
                 }.foregroundStyle(.secondary).frame(width:14).accessibilityHidden(true)
             }
+            if chosen { Image(systemName: "checkmark.circle.fill").foregroundStyle(.tint).accessibilityLabel("Seleccionado") }
             if space.nativeWindow != nil { Image(systemName:"arrow.up.left.and.arrow.down.right").font(.caption2) }
             if origin { Image(systemName:"circle.inset.filled").font(.system(size:7)).help("Origen del gesto") }
             if !badge.isEmpty { Text(badge).font(.caption.weight(.bold)).foregroundStyle(.tint) }
             Text(model.displayName(space)).font(.system(size:13,weight:.medium)).lineLimit(2)
             Spacer(minLength:0)
         }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.leading).contentShape(Rectangle())
-            .onTapGesture(perform:open)
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { open() }
             .accessibilityLabel("Espacio completo: \(model.displayName(space))")
             .help(editable ? "Arrastrá este encabezado: bordes para insertar, centro para intercambiar" : model.displayName(space))
     }
@@ -417,7 +490,7 @@ private struct LayoutEditorView: View {
             HStack { Text(model.displayName(space)).font(.headline); Spacer(); Button("Listo",action:close) }
             MiniLayoutView(snapshot:model.layout(space),windows:model.windows(in:space),model:model,spaceID:space.id)
                 .frame(width:500,height:270)
-            Text("Arrastrá sobre el borde de una app para dividir ese grupo; al centro para apilar.").font(.caption).foregroundStyle(.secondary)
+            Text("Arrastrá al borde de una app para dividir el grupo o al centro para apilar.").font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button("Lado a lado") { model.arrange(space.id,layout:"tiles",orientation:"h") }
                 Button("Vertical") { model.arrange(space.id,layout:"tiles",orientation:"v") }

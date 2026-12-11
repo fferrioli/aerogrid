@@ -59,8 +59,8 @@ final class ResizeBorderView:NSView {
     override func mouseEntered(with event:NSEvent) { hovered = true; needsDisplay = true }
     override func mouseExited(with event:NSEvent) { hovered = false; needsDisplay = true }
     override func draw(_ dirtyRect:NSRect) {
-        let active = hovered || dragging
-        (active ? NSColor.controlAccentColor : NSColor.secondaryLabelColor).withAlphaComponent(active ? 0.8 : 0.3).setStroke()
+        guard hovered || dragging else { return }
+        NSColor.controlAccentColor.withAlphaComponent(0.8).setStroke()
         let w = bounds.width, h = bounds.height
         let path = NSBezierPath(); path.lineWidth = 3; path.lineCapStyle = .round
         for (x,y,dx,dy) in [(CGFloat(4),CGFloat(4),CGFloat(1),CGFloat(1)),(w-4,4,-1,1),(4,h-4,1,-1),(w-4,h-4,-1,-1)] {

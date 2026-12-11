@@ -6,6 +6,8 @@ para un ejecutable descargado. Una política corporativa que también limite los
 binarios locales puede bloquearla igualmente; en ese caso hace falta autorización
 de IT. Este procedimiento no desactiva Gatekeeper ni cambia políticas del equipo.
 
+Si ya recibiste el paquete de prueba `AeroGrid-AppleSilicon.zip`, extraelo completo en una Mac con Apple Silicon, macOS 14 o posterior y Python 3.9 o posterior. Cerrá otros gestores y abrí `Install AeroGrid.command`. En una instalación nueva podés elegir la firma local. Continuá en el paso 5. El paquete no está notarizado. Las actualizaciones desde el menú sí requieren las herramientas de compilación.
+
 ## 1. Comprobar las herramientas
 
 Abrí Terminal en la Mac de destino y ejecutá:
@@ -109,7 +111,7 @@ configuración previa crea una mínima. No se necesita instalar AeroSpace aparte
 
 En Ajustes del Sistema → Privacidad y seguridad → Accesibilidad, habilitá
 **AeroGrid** y **AeroGrid Backend**. Si no aparecen, agregalos con `+` desde
-`~/Applications`. Después pulsá **Recover** en AeroGrid.
+`~/Applications`. Después pulsá **Recuperar** en AeroGrid.
 
 ```sh
 "$HOME/.local/bin/aerogrid" --health
@@ -126,8 +128,7 @@ la build más reciente siguen necesitando validación en esa Mac.
 
 ## Actualizar o desinstalar
 
-Para actualizar: Salir de AeroGrid, reemplazar el código fuente, compilar e
-instalar de nuevo. Con firma ad-hoc, o al pasar a la firma local o cambiar de
+Para actualizar desde el código en una Mac de desarrollo con firma estable y permisos aprobados, guardá los cambios pendientes y ejecutá `zsh scripts/verify-local.sh --install` con la sesión desbloqueada. Solo se cierran las dos apps de AeroGrid. Para una instalación manual, elegí **Salir de AeroGrid**, compilá e instalá de nuevo. Con firma ad-hoc, o al pasar a la firma local o cambiar de
 certificado, hay que renovar ambos permisos; con la misma identidad local se conservan.
 
 Para desinstalar, cerrá primero AeroGrid y su servicio y ejecutá:

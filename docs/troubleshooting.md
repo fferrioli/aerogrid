@@ -8,11 +8,11 @@ Open AeroGrid, then run:
 "$HOME/.local/bin/aerogrid" --health
 ```
 
-With management enabled, `accessibilityGranted`, `backendReady`, and `gestureInputReady` should be `true`. While paused, management and input intentionally stop. Right-click the menu bar icon to resume or use **Recover / Recuperar**.
+With management enabled, `accessibilityGranted`, `backendReady`, and `gestureInputReady` should be `true`. While paused, management and input intentionally stop. Right-click the menu bar icon to resume or use **Recuperar**.
 
 ## Accessibility remains denied
 
-Enable both **AeroGrid** and **AeroGrid Backend** in System Settings → Privacy & Security → Accessibility. If missing, add the apps from `~/Applications` with **+**. Complete any macOS authentication request, then choose Recover.
+Enable both **AeroGrid** and **AeroGrid Backend** in System Settings → Privacy & Security → Accessibility. If missing, add the apps from `~/Applications` with **+**. Complete any macOS authentication request, then choose **Recuperar**.
 
 A rebuilt app’s ad-hoc signature can differ from the previously approved build. After updating, macOS may require toggling the affected entry off and on. If System Settings shows stale state, quit and reopen it before retrying. Do not edit the permission database or disable system protections.
 
@@ -32,7 +32,7 @@ Avoid enabling another gesture provider for the same bindings at the same time. 
 
 ## High CPU while idle
 
-Update AeroGrid from its menu. The frontend avoids redundant UI publications, releases closed settings/organizer views, and runs gesture-release checks only while needed. Detailed packet logging is off by default and has its own files. Enable **Record detailed gesture packets** under **Settings → Import & diagnostics** while reproducing a gesture issue. It turns off on restart.
+Update AeroGrid from its menu. The frontend avoids redundant UI publications, releases closed settings/organizer views, and runs gesture-release checks only while needed. Detailed packet logging is off by default and has its own files. Enable **Grabar paquetes de gestos hasta reiniciar AeroGrid** under **Ajustes → Avanzado** while reproducing a gesture issue. It turns off on restart.
 
 If CPU remains high after updating, distinguish **AeroGrid** from **AeroGrid Backend** in Activity Monitor, note whether the organizer/settings are visible, and capture a short **Sample Process** report. Samples can contain local paths; review them before sharing. An isolated UI benchmark is available as `AeroGrid --benchmark-idle REPORT.json`; it uses fake windows/backend and does not measure your physical desktop or start gesture input.
 
@@ -99,7 +99,7 @@ The uninstaller removes owned apps and links, merges out owned configuration add
 
 ## Local window and Space history
 
-AeroGrid records recent local history by default. In **Settings → Import & diagnostics**, turn off **Record local window and Space diagnostics** to stop history and detailed packet recording immediately. The setting persists across app restarts. Existing files stay on disk and can be deleted after quitting AeroGrid. Turning history back on starts new checkpoints as observations become available. If needed, **Open local files** opens the support folder. The separate `--health` command still reports the last readiness state, pause and reconciliation gate, and the time that status changed.
+AeroGrid records recent local history by default. In **Ajustes → Avanzado**, turn off **Registrar ubicación de ventanas y espacios** to stop history and detailed packet recording immediately. The setting persists across app restarts. Existing files stay on disk and can be deleted after quitting AeroGrid. Turning history back on starts new checkpoints as observations become available. If needed, **Abrir archivos locales** opens the support folder. The separate `--health` command still reports the last readiness state, pause and reconciliation gate, and the time that status changed.
 
 The history lives in `~/Library/Application Support/AeroGrid/diagnostics/history.jsonl` and `history.jsonl.previous`, with up to 8 MiB per file and owner-only access. The optional `gesture-packets.jsonl` and its `.previous` have a separate 16 MiB per-file budget. Older `diagnostics.log` and packet files in the parent directory may remain from earlier builds. AeroGrid sends no diagnostic data anywhere.
 

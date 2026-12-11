@@ -11,7 +11,7 @@ final class AppModel: ObservableObject {
     @Published var organizationError: String?
     @Published private(set) var setups: [Setup] = []
     @Published private(set) var missingBundleIDs: [String] = []
-    @Published var gestureMessage = "Swipe to inspect recognition"
+    @Published var gestureMessage = "Deslizá los dedos para probar un gesto"
     @Published private(set) var paused = false { didSet { if paused { input.reset() } } }
     @Published private(set) var pauseChanging = false
     private var gate = ReconciliationGate()
@@ -60,6 +60,9 @@ final class AppModel: ObservableObject {
     @Published var navigationHints: [String: NavigationHint] = [:]
     private var overviewWindowID: UInt32?
     private var topologySettlesAt = Date.distantPast
+    var showSettings: (() -> Void)?
+    var settingsDirty = false
+    var savingSettings = false
     var showOverview: (() -> Void)?
     var closeOverview: ((Bool) -> Void)?
     @Published var organizingDrag = false
@@ -307,7 +310,7 @@ final class AppModel: ObservableObject {
                 } else {
                     if !self.backendReady { self.backendReady = true }
                     if (feedback || recoveryNotice != nil) && self.organizationError != nil { self.organizationError = nil }
-                    let message = recoveryNotice ?? (self.paused ? "AeroGrid en pausa" : "Activo · \(observed?.displays.count ?? 0) pantalla(s)")
+                    let message = recoveryNotice ?? (self.paused ? "AeroGrid en pausa" : (observed?.displays.count == 1 ? "1 pantalla conectada" : "\(observed?.displays.count ?? 0) pantallas conectadas"))
                     if self.message != message { self.message = message }
                 }
                 if !self.gate.isOpen(at: ProcessInfo.processInfo.systemUptime), self.message != self.restMessage { self.message = self.restMessage }
@@ -427,16 +430,17 @@ final class AppModel: ObservableObject {
     func selectGrid(offset: Int, displayID: String? = nil) { let id = displayID ?? targetDisplay(); perform("selectGrid", display: id) { try $0.selectGrid(offset: offset, displayID: id) } }
     func cycleWindow(offset: Int, displayID: String? = nil) { let id = displayID ?? targetDisplay(); perform("cycleWindow", display: id) { try $0.cycleWindow(offset: offset, displayID: id); try $0.refresh() } }
     func saveProfile() { let id = targetDisplay(); perform("saveProfile", display: id) { try $0.saveProfile(displayID: id) } }
-    func apply(_ config: Configuration) {
-        guard !pauseChanging else { return }
+    func apply(_ config: Configuration, completion: ((Error?) -> Void)? = nil) {
+        guard !pauseChanging else { completion?(GridError.unavailable("Esperá a que termine la pausa.")); return }
         let shouldRefresh = !paused
-        perform("applyConfiguration", feedback:false,control:true) { engine in
+        perform("applyConfiguration", feedback:false,control:true,completion:completion) { engine in
             try engine.updateConfiguration(config)
             self.backend.path = config.backendPath
             DispatchQueue.main.async { self.configuration = config; self.input.configuration = config }
             if shouldRefresh { try engine.refresh() }
         }
     }
+    var sessionReady: Bool { gate.isOpen(at: ProcessInfo.processInfo.systemUptime) }
     private var restMessage: String {
         gate.reason == "locked" ? "En reposo · pantalla bloqueada" : "En reposo · pantalla apagada"
     }
@@ -472,7 +476,7 @@ final class AppModel: ObservableObject {
     }
     func setPaused(_ value:Bool) {
         guard value != paused, !pauseChanging else { return }
-        pauseChanging = true; input.stop(); inputReady = false; deferredContacts.removeAll(); closeOverview?(false); endDrag()
+        pauseChanging = true; testingGestures = false; input.stop(); inputReady = false; deferredContacts.removeAll(); closeOverview?(false); endDrag()
         perform(value ? "pause" : "resume", control:true,completion:{ [weak self] error in
             guard let self else { return }
             self.pauseChanging = false
@@ -536,34 +540,39 @@ final class AppModel: ObservableObject {
             }
         }
     }
-    func setLogin(_ enabled: Bool) {
-        do { if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
-        catch { message = error.localizedDescription }
+    func setLogin(_ enabled: Bool) throws {
+        if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        objectWillChange.send()
+        if SMAppService.mainApp.status == .requiresApproval {
+            throw GridError.unavailable("Autorizá AeroGrid en Ajustes del Sistema → General → Ítems de inicio.")
+        }
     }
     var loginEnabled: Bool { SMAppService.mainApp.status == .enabled }
-    func exportConfig() {
+    func exportConfig() throws {
         let panel = NSSavePanel(); panel.nameFieldStringValue = "AeroGrid-config.json"
         if panel.runModal() == .OK, let url = panel.url {
-            do { let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]; try encoder.encode(configuration).write(to: url, options: .atomic) }
-            catch { message = error.localizedDescription }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try encoder.encode(configuration).write(to: url, options: .atomic)
         }
     }
-    func importConfig() {
+    func importConfig() throws -> Configuration? {
         let panel = NSOpenPanel(); panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url {
-            do { let config = try JSONDecoder().decode(Configuration.self, from: Data(contentsOf: url)); try config.validate(); apply(config) }
-            catch { message = error.localizedDescription }
+            let config = try JSONDecoder().decode(Configuration.self, from: Data(contentsOf: url))
+            try config.validate()
+            return config
         }
+        return nil
     }
     private func handle(_ swipe: RecognizedSwipe) {
         let binding = configuration.bindings.first {
             $0.fingers == swipe.fingers && $0.modifiers == swipe.modifiers && $0.direction == swipe.direction
         }
         let displayName = desktop?.displays.first { $0.id == swipe.displayID }?.name
-            ?? swipe.displayID ?? "Focused display"
-        let action = binding.map { "\($0.action) · \($0.scope == .all ? "All displays" : "This display")" }
-            ?? "No binding"
-        gestureMessage = "\(swipe.fingers) fingers · \(swipe.direction.rawValue) · modifiers \(swipe.modifiers) · \(displayName) · \(action)"
+            ?? "Pantalla activa"
+        let action = binding.map { GestureOptions.name($0.action) } ?? "Sin asignar"
+        gestureMessage = "\(swipe.fingers) dedos · \(GestureOptions.modifier(swipe.modifiers)) · \(GestureOptions.direction(swipe.direction)) · \(displayName) · \(action)"
         guard !paused, !pauseChanging, !testingGestures, backendReady, let binding else { return }
         switch binding.action {
         case "navigate": break // Contact sessions preview now and commit on explicit lift.
@@ -647,6 +656,7 @@ final class AppModel: ObservableObject {
         case "next-window": cycleWindow(offset: 1)
         case "previous-window": cycleWindow(offset: -1)
         case "overview": showOverview?()
+        case "settings": showSettings?()
         case "jump" where args.count >= 2: openSpace(args[1], displayID: args.count > 2 ? args[2] : targetDisplay())
         case "move-space" where args.count == 3: moveSpace(args[1], to: args[2])
         case "move-window" where args.count == 3:

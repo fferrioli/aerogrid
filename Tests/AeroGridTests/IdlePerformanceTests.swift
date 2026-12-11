@@ -44,12 +44,12 @@ import XCTest
         defer { model.stop(); try? FileManager.default.removeItem(at: model.directory) }
         let delegate = ApplicationDelegate(); delegate.model = model
         delegate.openSettings()
-        let first = try XCTUnwrap(NSApp.windows.first { $0.title == "AeroGrid Settings" && $0.isVisible })
+        let first = try XCTUnwrap(NSApp.windows.first { $0.delegate === delegate && $0.isVisible })
         XCTAssertNotNil(first.contentView)
         first.close()
         XCTAssertNil(first.contentView)
         delegate.openSettings()
-        let second = try XCTUnwrap(NSApp.windows.first { $0.title == "AeroGrid Settings" && $0.isVisible })
+        let second = try XCTUnwrap(NSApp.windows.first { $0.delegate === delegate && $0.isVisible })
         XCTAssertFalse(first === second)
         XCTAssertNotNil(second.contentView)
         second.close()

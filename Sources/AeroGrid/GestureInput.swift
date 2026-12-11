@@ -36,11 +36,11 @@ final class GestureInput {
                 guard let info else { return Unmanaged.passUnretained(event) }
                 return Unmanaged<GestureInput>.fromOpaque(info).takeUnretainedValue().handle(type, event)
             }, userInfo: Unmanaged.passUnretained(self).toOpaque())
-        guard let tap else { onDiagnostic?("Gesture input needs Accessibility permission. Grant it, then Recover."); return false }
+        guard let tap else { onDiagnostic?("Revisá Accesibilidad y elegí Recuperar."); return false }
         source = CFMachPortCreateRunLoopSource(nil, tap, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
-        onDiagnostic?("Gesture input ready · swipe to inspect recognition")
+        onDiagnostic?("Deslizá los dedos para probar un gesto")
         return true
     }
     func stop() {
@@ -156,7 +156,6 @@ final class GestureInput {
                     guard let self, self.generation == generation else { return }
                     self.onContact?(event)
                     if report {
-                        self.onDiagnostic?("\(swipe.fingers) fingers · \(swipe.direction.rawValue) · modifiers \(swipe.modifiers) · \(swipe.displayID ?? "focused display")")
                         self.onSwipe?(swipe)
                     }
                 }

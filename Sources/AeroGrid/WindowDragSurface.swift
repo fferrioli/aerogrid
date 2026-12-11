@@ -145,8 +145,12 @@ final class WindowDragSourceView: NSView {
     }
     override func menu(for event:NSEvent) -> NSMenu? {
         let menu = NSMenu()
-        for (title,action) in [("Mover a otro espacio…",#selector(chooseDestination)),("Extraer a nuevo espacio",#selector(extract))] {
-            let item = NSMenuItem(title:title,action:action,keyEquivalent:""); item.target = self; menu.addItem(item)
+        if let owner { menu.addItem(.sectionHeader(title: owner.appName)) }
+        for (title,symbol,action) in [("Mover a otro espacio…","arrow.right.square",#selector(chooseDestination)),
+                                      ("Mover a un espacio nuevo","plus.square",#selector(extract))] {
+            let item = NSMenuItem(title:title,action:action,keyEquivalent:""); item.target = self
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            menu.addItem(item)
         }
         return menu
     }

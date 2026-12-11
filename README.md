@@ -105,11 +105,22 @@ In **System Settings → Privacy & Security → Accessibility**, enable both:
 - **AeroGrid** — gestures and the interface.
 - **AeroGrid Backend** — window management.
 
-If an entry is missing, add its app from `~/Applications` with **+**. Then click **Recover / Recuperar** in AeroGrid.
+If an entry is missing, add its app from `~/Applications` with **+**. Then click **Recuperar** in AeroGrid.
 
 AeroGrid uses one menu bar icon. Click it to organize; right-click for settings, recovery, pause/resume, and quit. Pause stops both gesture input and window management. Start at login is optional in settings.
 
 Local builds use ad-hoc signing and do not require a paid Apple Developer membership. Ad-hoc signatures change with every build, so each reinstall or update asks for Accessibility again. To keep the approval across builds, run `python3 scripts/setup-signing.py` once: it creates a self-signed **AeroGrid Local Code Signing** identity in your login keychain, and the installer then signs both apps with it. Approve Accessibility once more after the first signed install; later installs keep it. It does not mark the certificate as trusted or change Gatekeeper; `python3 scripts/setup-signing.py --remove` deletes it. There is currently no notarized release; managed Macs may restrict locally built apps too. See the [Spanish installation guide](BUILD-ON-ANOTHER-MAC.md) for a step-by-step walkthrough.
+
+### Using the interface
+
+Click the menu bar icon to keep **Tus espacios** open until you choose a space, click outside or press Escape. A hover preview closes when the pointer leaves. Right-click or Control-click the icon for **Ajustes…**, pause, recovery, Undo, and updates. Right-click an app tile to move a window or a header to organize a whole space.
+
+- **General** shows service and input readiness, permission guidance and login controls.
+- **Espacios** controls top-edge opening and its delay, display targeting and assignments.
+- **Gestos** lets you test the saved bindings without navigating. Leaving the section or window ends the test.
+- **Avanzado** handles local diagnostics and configuration files. Review imports before saving with ⌘S.
+
+For repeatable signed builds on a development Mac, see [local verification and installation](CONTRIBUTING.md#repeatable-local-checks).
 
 ## 🔄 Updates without Terminal
 

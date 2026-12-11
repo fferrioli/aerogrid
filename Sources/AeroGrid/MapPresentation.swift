@@ -14,13 +14,13 @@ enum MapPresentation {
         let sizes = displays.map { boardSize(spaces:model.boardSpaces($0),editable:editable) }
         let width = sizes.map(\.width).reduce(0,+) + CGFloat(max(0,sizes.count-1))*20
         let height = sizes.map(\.height).max() ?? unit.height
-        return CGSize(width:max(300,width+20),height:height+(editable ? 88 : 66)+(displays.count > 1 ? 24 : 0))
+        return CGSize(width:max(editable ? 402 : 300,width+(editable ? 28 : 20)),height:height+(editable ? 112 : 66)+(displays.count > 1 ? 24 : 0))
     }
 }
 
 struct MapGlass: View {
     var body:some View {
-        RoundedRectangle(cornerRadius:16).fill(.ultraThinMaterial).opacity(0.72)
+        RoundedRectangle(cornerRadius:16).fill(.regularMaterial)
             .overlay(RoundedRectangle(cornerRadius:16).stroke(.white.opacity(0.12)))
     }
 }

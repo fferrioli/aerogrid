@@ -135,12 +135,14 @@ def default_config(cli):
                 invert=False, bindings=bindings, automaticLayouts=True, compactMinimumWidth=650, backendPath=str(cli))
 
 
-def commit_install(staged, configuration, aerospace_path, updated, manifest, initial_config=None):
+def commit_install(staged, configuration, aerospace_path, updated, manifest, initial_config=None, *, bundles_only=False):
     """Keep rollback copies until every bundle, config, and launcher has committed."""
-    BACKUPS.mkdir(parents=True)
+    BACKUPS.mkdir(mode=0o700, parents=True)
     config_path = SUPPORT / "config.json"
     manifest_path = SUPPORT / "installation.json"
     files = [config_path, manifest_path]
+    if bundles_only:
+        files.extend([SUPPORT / "state.json", SUPPORT / "control.json"])
     if aerospace_path is not None:
         files.append(aerospace_path)
     prior_files = {path: path.read_bytes() if path.exists() else None for path in files}
@@ -164,6 +166,8 @@ def commit_install(staged, configuration, aerospace_path, updated, manifest, ini
                 target.rename(previous)
             replacements.append((target, previous))
             source.rename(target)
+        if bundles_only:
+            return
         write_json(config_path, configuration)
         if aerospace_path is not None:
             atomic_write(aerospace_path, updated)
@@ -188,6 +192,8 @@ def commit_install(staged, configuration, aerospace_path, updated, manifest, ini
                 shutil.rmtree(target)
             if previous is not None:
                 previous.rename(target)
+        if bundles_only:
+            raise
         for path, data in prior_files.items():
             if data is None:
                 if path.exists():
@@ -195,6 +201,14 @@ def commit_install(staged, configuration, aerospace_path, updated, manifest, ini
             else:
                 atomic_write(path, data)
         raise
+
+
+def stage_bundles(directory, identity):
+    backend = bundle(directory, "AeroGrid Backend", "AeroSpace", "local.AeroGrid.Backend",
+                     ROOT / "vendor/AeroSpace/.build/release/AeroSpaceApp",
+                     [ROOT / "vendor/AeroSpace/docs/config-examples/default-config.toml", ROOT / "vendor/AeroSpace/.build/release/aerospace"], identity)
+    app = bundle(directory, "AeroGrid", "AeroGrid", "local.AeroGrid", ROOT / ".build/release/AeroGrid", [ROOT / "scripts/update-worker.py"], identity)
+    return backend, app
 
 
 def main():
@@ -226,10 +240,7 @@ def main():
     APPS.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".aerogrid-staging-", dir=str(APPS)) as temporary:
         directory = pathlib.Path(temporary)
-        backend = bundle(directory, "AeroGrid Backend", "AeroSpace", "local.AeroGrid.Backend",
-                         ROOT / "vendor/AeroSpace/.build/release/AeroSpaceApp",
-                         [ROOT / "vendor/AeroSpace/docs/config-examples/default-config.toml", ROOT / "vendor/AeroSpace/.build/release/aerospace"], identity)
-        app = bundle(directory, "AeroGrid", "AeroGrid", "local.AeroGrid", ROOT / ".build/release/AeroGrid", [ROOT / "scripts/update-worker.py"], identity)
+        backend, app = stage_bundles(directory, identity)
         current_requirements = {path.name: designated_requirement(path) for path in [backend, app]}
         ensure_apps_stopped()
         commit_install([backend, app], configuration, aerospace_path, updated, manifest, initial_config)
