@@ -113,6 +113,7 @@ Actualizar al cerrar cada tarea: estado (`pendiente`, `en curso`, `hecho`, `bloq
 | F1-2b Vistas de setups | ORQ | hecho (simulado) | | 2026-11-13 |
 | F1-1/F1-2 Instalación y aceptación física | ORQ + HUM | instalado; setup y Deshacer verificados con ventanas descartables; reinicio real pendiente | [#6](https://github.com/fferrioli/aerogrid/pull/6) | 2026-11-20 |
 | F1-6 Aislar las verificaciones en vivo | SUB-impl + ORQ | smokes y recuperación tras interrupción verificados en una pantalla | [#6](https://github.com/fferrioli/aerogrid/pull/6) | 2026-11-20 |
+| F1-1f Lugares tras bloqueo, arranque tardío y relanzamientos lentos (hallazgo de uso) | ORQ + SUB-rev | instalado (simulado + reinicio en vivo sin movimientos); aceptación física de bloqueo, cierre lento y reinicio pendiente | [#10](https://github.com/fferrioli/aerogrid/pull/10) | 2026-12-11 |
 | F1-3 … F1-7 | ver fase 1 | pendiente | | |
 | F2-1 … F2-4 | ver fase 2 | pendiente | | |
 | F3-1 … F3-5 | ver fase 3 | pendiente | | |

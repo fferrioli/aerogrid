@@ -157,11 +157,16 @@ public struct PlaceRestoreState: Codable, Equatable {
     public var boot: String
     public var restored: [WindowIdentity]
     public var userPlaced: [WindowIdentity]
+    /// End of the automatic restoration window opened when this boot was first sampled late, kept so a restart
+    /// within it continues the window.
+    public var automaticUntil: Date?
 
-    public init(boot: String, restored: [WindowIdentity] = [], userPlaced: [WindowIdentity] = []) {
+    public init(boot: String, restored: [WindowIdentity] = [], userPlaced: [WindowIdentity] = [],
+                automaticUntil: Date? = nil) {
         self.boot = boot
         self.restored = restored
         self.userPlaced = userPlaced
+        self.automaticUntil = automaticUntil
     }
 }
 

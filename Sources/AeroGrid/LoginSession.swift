@@ -18,4 +18,14 @@ enum LoginSession {
         }
         return latest
     }
+    /// The same canonical identifier the backend reports for this boot, or nil when the kernel does not provide it.
+    static func kernelBootSession() -> String? {
+        var bytes = [CChar](repeating: 0, count: 37)
+        var size = bytes.count
+        guard sysctlbyname("kern.bootsessionuuid", &bytes, &size, nil, 0) == 0, size == bytes.count, bytes.last == 0 else {
+            return nil
+        }
+        let value = String(decoding: bytes.dropLast().map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        return UUID(uuidString: value)?.uuidString
+    }
 }
