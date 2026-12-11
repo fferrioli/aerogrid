@@ -223,6 +223,7 @@ import GridCore
             self.openedByHover = hover
             if self.overview == nil {
                 let panel = OrganizerPanel(contentRect: NSRect(x: 0, y: 0, width: 760, height: 490), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+                panel.organizer = model
                 panel.title = "AeroGrid · Tus espacios"; panel.level = .floating
                 panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true
                 panel.onCancel = { [weak self] in self?.closeOverview(restoreFocus:true) }
@@ -251,6 +252,7 @@ import GridCore
         pendingOverview = nil
         let wasVisible = overview?.isVisible == true
         overview?.orderOut(nil); overview?.contentView = nil
+        model?.keyboardSelection = nil
         model?.overviewVisible = false; model?.endDrag(); model?.editingOrganization = false; departedAt = nil; lastOpened = Date()
         if restoreFocus && wasVisible { model?.restoreOverviewFocus() }
     }
@@ -504,6 +506,12 @@ struct AeroGridMain {
 final class OrganizerPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+    weak var organizer: AppModel?
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, attachedSheet == nil, !(firstResponder is NSTextView),
+           organizer?.handleOrganizerKey(event) == true { return }
+        super.sendEvent(event)
+    }
     var onCancel: (() -> Void)?
     override func cancelOperation(_ sender: Any?) { onCancel?() }
 }

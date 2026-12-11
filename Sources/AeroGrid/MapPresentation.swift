@@ -4,6 +4,9 @@ import GridCore
 /// Large, fixed-size mini screens; the viewport scrolls instead of shrinking their contents.
 enum MapPresentation {
     static let unit = CGSize(width:230,height:152)
+    static var card: RoundedRectangle { RoundedRectangle(cornerRadius: 15, style: .continuous) }
+    static var tile: RoundedRectangle { RoundedRectangle(cornerRadius: 8, style: .continuous) }
+    static let headerHeight: CGFloat = 30
     static let gap:CGFloat = 10
     static let creationRail:CGFloat = 24
     static func boardSize(spaces:[Space],editable:Bool) -> CGSize {

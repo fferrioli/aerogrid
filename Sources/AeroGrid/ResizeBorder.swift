@@ -19,8 +19,6 @@ final class ResizeBorderView:NSView {
     var unit = CGSize(width:230,height:152)
     var onResize:((SpaceRect,Bool)->Void)?
     private(set) var dragging = false
-    private var hovered = false
-    private var tracking:NSTrackingArea?
     private var edge = 0
     private var start = NSPoint.zero
     private var original = SpaceRect(row:0,column:0)
@@ -50,28 +48,10 @@ final class ResizeBorderView:NSView {
             addCursorRect(rect,cursor:cursor)
         }
     }
-    override func updateTrackingAreas() {
-        if let tracking { removeTrackingArea(tracking) }
-        tracking = NSTrackingArea(rect:bounds,options:[.mouseEnteredAndExited,.activeAlways,.inVisibleRect],owner:self,userInfo:nil)
-        if let tracking { addTrackingArea(tracking) }
-        super.updateTrackingAreas()
-    }
-    override func mouseEntered(with event:NSEvent) { hovered = true; needsDisplay = true }
-    override func mouseExited(with event:NSEvent) { hovered = false; needsDisplay = true }
-    override func draw(_ dirtyRect:NSRect) {
-        guard hovered || dragging else { return }
-        NSColor.controlAccentColor.withAlphaComponent(0.8).setStroke()
-        let w = bounds.width, h = bounds.height
-        let path = NSBezierPath(); path.lineWidth = 3; path.lineCapStyle = .round
-        for (x,y,dx,dy) in [(CGFloat(4),CGFloat(4),CGFloat(1),CGFloat(1)),(w-4,4,-1,1),(4,h-4,1,-1),(w-4,h-4,-1,-1)] {
-            path.move(to:NSPoint(x:x+dx*8,y:y)); path.line(to:NSPoint(x:x,y:y)); path.line(to:NSPoint(x:x,y:y+dy*8))
-        }
-        path.stroke()
-    }
     override func mouseDown(with event:NSEvent) {
         guard let index = regions().firstIndex(where: { $0.contains(convert(event.locationInWindow,from:nil)) }) else { return }
         edge = index; start = event.locationInWindow; original = spaceRect; preview = original; dragging = true
-        window?.makeFirstResponder(self); onResize?(original,false); needsDisplay = true
+        window?.makeFirstResponder(self); onResize?(original,false)
     }
     override func mouseDragged(with event:NSEvent) {
         guard dragging else { return }
@@ -87,11 +67,11 @@ final class ResizeBorderView:NSView {
     }
     override func mouseUp(with event:NSEvent) {
         guard dragging else { return }
-        mouseDragged(with:event); dragging = false; onResize?(preview,true); needsDisplay = true
+        mouseDragged(with:event); dragging = false; onResize?(preview,true)
         window?.invalidateCursorRects(for:self)
     }
     override func cancelOperation(_ sender:Any?) {
         guard dragging else { return }
-        dragging = false; onResize?(original,true); needsDisplay = true; window?.invalidateCursorRects(for:self)
+        dragging = false; onResize?(original,true); window?.invalidateCursorRects(for:self)
     }
 }

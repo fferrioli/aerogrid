@@ -18,7 +18,7 @@ struct SpaceDropHighlight: View {
         ZStack {
             Color.clear
             if let target {
-                RoundedRectangle(cornerRadius:10).fill(Color.accentColor.opacity(0.12))
+                MapPresentation.card.fill(Color.accentColor.opacity(0.12))
                 if let edge = target.edge {
                     let horizontal = edge == .up || edge == .down
                     Capsule().fill(Color.accentColor)
@@ -26,7 +26,7 @@ struct SpaceDropHighlight: View {
                         .padding(horizontal ? .horizontal : .vertical,12)
                         .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:alignment(edge))
                 } else {
-                    RoundedRectangle(cornerRadius:10).stroke(Color.accentColor,lineWidth:2)
+                    MapPresentation.card.strokeBorder(Color.accentColor,lineWidth:2)
                 }
                 Text(target.edge == nil ? "Intercambiar espacios" : "Insertar espacio completo")
                     .font(.caption.weight(.medium)).padding(7).background(.regularMaterial,in:Capsule())

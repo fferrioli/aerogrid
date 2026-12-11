@@ -117,6 +117,12 @@ public enum SpatialNavigation {
         }
         return ranked.sorted { a, b in
             if a.overlaps != b.overlaps { return a.overlaps }
+            // Across a hole, a card many rows away should not win just because its column touches.
+            if !a.overlaps {
+                let distanceA = Double(a.gap) + a.perpendicularDistance
+                let distanceB = Double(b.gap) + b.perpendicularDistance
+                if distanceA != distanceB { return distanceA < distanceB }
+            }
             if a.gap != b.gap { return a.gap < b.gap }
             if a.perpendicularDistance != b.perpendicularDistance { return a.perpendicularDistance < b.perpendicularDistance }
             if a.space.row != b.space.row { return a.space.row < b.space.row }

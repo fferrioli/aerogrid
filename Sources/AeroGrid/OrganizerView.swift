@@ -82,9 +82,20 @@ struct OverviewView: View {
                 if let error = model.organizationError {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).lineLimit(2).help(error)
                     Button { model.organizationError = nil } label: { Label("Descartar aviso", systemImage: "xmark") }.labelStyle(.iconOnly)
+                } else if model.organizingDrag {
+                    Label("Soltá en un borde para dividir o insertar.", systemImage: "hand.draw").foregroundStyle(.secondary).lineLimit(2)
+                } else if let id = model.keyboardSpaceID, let space = model.spaces.first(where: { $0.id == id }) {
+                    let empty = space.nativeWindow == nil && model.windows(in: space).isEmpty
+                    Label(empty ? "↩ Abrir   ·   ⌫ Eliminar" : "↩ Abrir   ·   Esc Cerrar", systemImage: "keyboard").foregroundStyle(.secondary)
+                } else if let notice = model.removalNotice {
+                    Text(notice).foregroundStyle(.secondary).lineLimit(2)
+                    Button("Deshacer") { model.undoOrganization() }.buttonStyle(.link).fixedSize()
                 } else {
-                    Label(model.organizingDrag ? "Soltá en un borde para dividir o insertar." : "Arrastrá una app o mové el espacio desde su encabezado.",
-                          systemImage: "hand.draw").foregroundStyle(.secondary).lineLimit(2)
+                    ViewThatFits(in: .horizontal) {
+                        Text("Arrastrá para organizar   ·   ↑ ↓ ← →  Recorrer   ·   ↩ Abrir")
+                        Text("↑ ↓ ← →  Recorrer   ·   ↩ Abrir")
+                        Text("Flechas para recorrer")
+                    }.foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 4)
                 if displays.count > 1 {
@@ -153,7 +164,12 @@ struct OverviewView: View {
                             }
                         }.frame(minWidth: 374, alignment: .center)
                     }.scrollIndicators(.automatic)
+                        .onChange(of: model.keyboardSpaceID) {
+                            if let id = model.keyboardSpaceID { proxy.scrollTo(id, anchor: .center) }
+                        }
                         .onChange(of: displayID, initial: true) {
+                            model.keyboardSelection = nil
+                            model.organizerDisplayID = displayID == "all" ? nil : displayID
                             if displays.count == 1, let display = displays.first, let current = model.currentSpace(on: display) {
                                 proxy.scrollTo(current.id, anchor: .center)
                             }
@@ -172,7 +188,9 @@ struct OverviewView: View {
             }
             .onAppear { model.resizeOverview?(preferredSize) }
             .onChange(of:preferredSize) { model.resizeOverview?(preferredSize) }
-            .onChange(of:isEditing) { model.editingOrganization = isEditing }
+            .onChange(of:isEditing) { model.editingOrganization = isEditing; model.keyboardSelection = nil }
+            .onChange(of: model.projectedSpaces) { model.keyboardSelection = nil }
+            .onChange(of: model.organizingDrag) { if model.organizingDrag { model.keyboardSelection = nil } }
             .onChange(of:model.organizationWindowToMove) { if let window = model.organizationWindowToMove { cancelSelection(); movingWindow = window; model.organizationWindowToMove = nil } }
             .onDisappear { model.endDrag(); model.editingOrganization = false }
             .sheet(item:$detail) { space in LayoutEditorView(model:model,space:space,close:{ detail = nil }) }
@@ -202,6 +220,9 @@ struct OverviewView: View {
     private func spaceMenu(_ space: Space) -> some View {
         Group {
             Button { movingSpace = space.id } label: { Label("Mover espacio…", systemImage: "arrow.up.and.down.and.arrow.left.and.right") }
+            if space.createdForWindow == true {
+                Button { model.keepSpace(space.id) } label: { Label("Conservar cuando quede vacío", systemImage: "pin") }
+            }
             if space.nativeWindow == nil { Button { detail = space } label: { Label("Editar distribución…", systemImage: "rectangle.split.2x1") } }
             if space.nativeWindow == nil && (model.desktop?.displays.count ?? 0) > 1 {
                 Menu("Asignar a pantalla") {
@@ -242,6 +263,7 @@ struct SpatialBoardView: View {
     @State private var resize: (id:String,rect:SpaceRect)?
     @State private var spaceDrop: SpaceDropTarget?
     @State private var windowVacancy: GridPoint?
+    @State private var hoveredVacancy: GridPoint?
     private var spaces: [Space] { model.boardSpaces(display) }
     private var outline:BoardOutline { BoardOutline(spaces:spaces) }
     private var minRow:Int { outline.minRow }
@@ -250,10 +272,20 @@ struct SpatialBoardView: View {
     private var canvasSize:CGSize { MapPresentation.boardSize(spaces:spaces,editable:editable) }
     var body: some View {
         ZStack(alignment:.topLeading) {
+            let neighbors = model.boardSelection(on: display)?.neighbors(on: display.id) ?? [:]
             if editable && allowVacancies {
                 ForEach(outline.vacancies,id: \.self) { point in
-                    Button { vacancy?(point.row,point.column) } label: { Image(systemName:"plus").font(.caption).foregroundStyle(.secondary.opacity(0.55)).frame(width:vacancyFrame(point).width,height:vacancyFrame(point).height).contentShape(Rectangle()) }
-                        .buttonStyle(.plain).accessibilityLabel("Crear espacio en fila \(point.row + 1), columna \(point.column + 1)").help("Crear espacio acá")
+                    Button { vacancy?(point.row,point.column) } label: {
+                        let active = hoveredVacancy == point || windowVacancy == point
+                        Image(systemName: active ? "plus.circle.fill" : "plus.circle")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(active ? Color.accentColor : Color.secondary.opacity(0.75))
+                            .frame(width:vacancyFrame(point).width,height:vacancyFrame(point).height).contentShape(Rectangle())
+                    }
+                        .onHover { inside in
+                            if inside { hoveredVacancy = point } else if hoveredVacancy == point { hoveredVacancy = nil }
+                        }
+                        .buttonStyle(.plain).accessibilityLabel("Crear espacio en fila \(point.row + 1), columna \(point.column + 1)").help("Clic para crear un espacio fijo. Arrastrá una app para crear uno temporal.")
                         .overlay {
                             WindowDropSurface(model:model,displayID:display.id,hover:{ placement in
                                 windowVacancy = placement == nil ? nil : point
@@ -266,14 +298,14 @@ struct SpatialBoardView: View {
                 }
             }
             ForEach(spaces) { space in
-                card(space)
+                card(space, neighbors: neighbors)
                     .frame(width:CGFloat(space.rect.width)*unit.width-10,height:CGFloat(space.rect.height)*unit.height-10)
                     .offset(x:rail+CGFloat(space.column-minColumn)*unit.width,y:rail+CGFloat(space.row-minRow)*unit.height)
                     .id(space.id)
             }
             if editable {
                 SpaceMoveSurface(model:model,headers:spaces.map { space in
-                    (space.id,CGRect(x:frame(space.rect).minX+8,y:frame(space.rect).minY+8,width:frame(space.rect).width-50,height:38))
+                    (space.id,CGRect(x:frame(space.rect).minX+8,y:frame(space.rect).minY+8,width:frame(space.rect).width-50,height:MapPresentation.headerHeight))
                 },open:{ id in if let space = spaces.first(where: { $0.id == id }) { open?(space) } },move:handleSpaceMove)
             }
             if let target = spaceDrop, let edge = target.edge, let sourceID = model.draggedSpace,
@@ -286,9 +318,9 @@ struct SpatialBoardView: View {
                                 VStack(alignment:.leading,spacing:5) {
                                     Text(model.displayName(space)).font(.caption.weight(.medium))
                                     MiniLayoutView(snapshot:model.layout(space),windows:model.windows(in:space))
-                                }.padding(8).background(.regularMaterial,in:RoundedRectangle(cornerRadius:10))
+                                }.padding(8).background(.regularMaterial,in:MapPresentation.card)
                             }
-                            RoundedRectangle(cornerRadius:10).stroke(Color.accentColor.opacity(0.7),style:StrokeStyle(lineWidth:2,dash:[5,4]))
+                            MapPresentation.card.strokeBorder(Color.accentColor.opacity(0.7),style:StrokeStyle(lineWidth:2,dash:[5,4]))
                         }.frame(width:frame(rect).width,height:frame(rect).height)
                             .offset(x:frame(rect).minX,y:frame(rect).minY).allowsHitTesting(false)
                     }
@@ -296,8 +328,8 @@ struct SpatialBoardView: View {
             }
             if let resize {
                 let valid = fits(resize.rect,except:resize.id)
-                RoundedRectangle(cornerRadius:10).fill(valid ? Color.accentColor.opacity(0.16) : Color.red.opacity(0.16))
-                    .overlay(RoundedRectangle(cornerRadius:10).stroke(valid ? Color.accentColor : .red,lineWidth:2))
+                MapPresentation.card.fill(valid ? Color.accentColor.opacity(0.16) : Color.red.opacity(0.16))
+                    .overlay(MapPresentation.card.strokeBorder(valid ? Color.accentColor : .red,lineWidth:2))
                     .overlay(Text(valid ? "Soltá para aplicar" : "No cabe acá").font(.caption).padding(6).background(.regularMaterial,in:Capsule()))
                     .frame(width:CGFloat(resize.rect.width)*unit.width-10,height:CGFloat(resize.rect.height)*unit.height-10)
                     .offset(x:rail+CGFloat(resize.rect.column-minColumn)*unit.width,y:rail+CGFloat(resize.rect.row-minRow)*unit.height).allowsHitTesting(false)
@@ -351,29 +383,12 @@ struct SpatialBoardView: View {
         if point.row >= outline.maxRow { y = rail+gridHeight+3; height = rail-3 }
         return CGRect(x:x,y:y,width:width,height:height)
     }
-    private func directionBadge(_ space: Space) -> String {
-        guard let desktop = model.desktop, let map = model.state.dynamicMap,
-              let currentID = selectedID ?? model.currentSpace(on:display)?.id,
-              let current = spaces.first(where: { $0.id == currentID }) else { return "" }
-        let eligible = NavigationSelection.eligible(map:map,configuration:model.configuration,display:display,desktop:desktop)
-        var anchor = model.gestureSelection?.selected[display.id] ?? map.anchors?[display.id]
-        if anchor?.spaceID == current.id, let previous = anchor?.frame {
-            anchor?.x += Double(current.column-previous.column)
-            anchor?.y += Double(current.row-previous.row)
-            anchor?.frame = current.rect
-        }
-        let symbols: [Direction:String] = [.left:"←",.right:"→",.up:"↑",.down:"↓"]
-        return Direction.allCases.compactMap { direction -> String? in
-            guard SpatialNavigation.candidates(from:current,anchor:anchor,direction:direction,spaces:spaces,eligible:eligible).first?.id == space.id else { return nil }
-            let horizontal = direction == .left || direction == .right
-            let overlaps = horizontal ? space.row < current.rect.bottom && space.rect.bottom > current.row : space.column < current.rect.right && space.rect.right > current.column
-            return (symbols[direction] ?? "") + (overlaps ? "" : "↗")
-        }.joined(separator:" ")
-    }
-    private func card(_ space: Space) -> some View {
+    private func card(_ space: Space, neighbors: [Direction: String]) -> some View {
         let current = selectedID ?? model.currentSpace(on:display)?.id
-        let chosen = current == space.id
-        return SpaceMiniCard(model:model,space:space,editable:editable,choosing:choosing,chosen:chosen,origin:originID == space.id,badge:directionBadge(space),
+        let chosen = (editable ? model.keyboardSelection?.selected[display.id]?.spaceID : nil) ?? current
+        let symbols: [Direction: String] = [.left: "←", .right: "→", .up: "↑", .down: "↓"]
+        let badge = Direction.allCases.compactMap { neighbors[$0] == space.id ? symbols[$0] : nil }.joined(separator: " ")
+        return SpaceMiniCard(model:model,space:space,editable:editable,choosing:choosing,chosen:chosen == space.id,origin:(originID ?? current) == space.id && chosen != space.id,badge:badge,
             open:{ open?(space) },menu:menu?(space),resize:{ rect,ended in
                 if ended {
                     if rect != space.rect && fits(rect,except:space.id) { model.setSpaceRect(space.id,rect) }
@@ -399,40 +414,79 @@ private struct SpaceMiniCard: View {
     let unit: CGSize
     let dropTarget: SpaceDropTarget?
     @State private var windowTargeted = false
+    @State private var hovered = false
+    private var empty: Bool { space.nativeWindow == nil && model.windows(in: space).isEmpty }
+    private var canDelete: Bool { editable && empty && !choosing && !model.organizingDrag && model.desktop?.windows != nil }
+    private var focused: Bool { editable && model.keyboardSpaceID == space.id }
+    private var highlight: Bool { chosen || focused || windowTargeted && model.draggedWindow != nil }
+    private var stroke: Color {
+        if highlight { return .accentColor }
+        if hovered && editable { return .accentColor.opacity(0.65) }
+        return .secondary.opacity(origin ? 0.7 : 0.25)
+    }
+
     var body: some View {
-        VStack(spacing:5) {
-            HStack(spacing:4) {
-                if let menu {
-                    header.contextMenu { menu }
-                } else { header }
+        VStack(spacing: 5) {
+            HStack(spacing: 4) {
+                if let menu { header.contextMenu { menu } } else { header }
                 if editable, let menu {
-                    Menu { menu } label: { Image(systemName:"ellipsis").frame(width:26,height:22).contentShape(Rectangle()) }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Acciones del espacio").accessibilityLabel("Acciones de \(model.displayName(space))")
+                    Menu { menu } label: {
+                        Image(systemName:"ellipsis").frame(width:26,height:24).contentShape(Rectangle())
+                    }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .help("Acciones del espacio").accessibilityLabel("Acciones de \(model.displayName(space))")
                 }
-            }.frame(height:38)
-            MiniLayoutView(snapshot:model.layout(space),windows:model.windows(in:space),model:editable ? model : nil,spaceID:space.id,onOpen:{ window in
-                open(); if editable && !choosing { model.focusWindow(window.identity) }
-            })
-        }.padding(8).background(chosen ? Color.accentColor.opacity(0.12) : Color(nsColor:.controlBackgroundColor).opacity(0.48),in:RoundedRectangle(cornerRadius:10))
-            .overlay(RoundedRectangle(cornerRadius:10).stroke(chosen ? Color.accentColor : Color.secondary.opacity(origin ? 0.7 : 0.2),lineWidth:chosen ? 2 : 1))
-            .contentShape(Rectangle()).onTapGesture(perform:open)
-            .overlay {
-                if editable && model.draggedSpace == nil && model.draggedWindow == nil {
-                    ResizeBorder(rect:space.rect,unit:unit,onResize:resize)
+            }.frame(height: MapPresentation.headerHeight)
+            if empty {
+                emptyTile
+            } else {
+                MiniLayoutView(snapshot:model.layout(space),windows:model.windows(in:space),model:editable ? model : nil,spaceID:space.id,onOpen:{ window in
+                    open(); if editable && !choosing { model.focusWindow(window.identity) }
+                })
+                .clipShape(MapPresentation.tile)
+                .contentShape(MapPresentation.tile).onTapGesture(perform: open)
+            }
+        }
+        .padding(8)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(empty ? 0.3 : 0.62), in: MapPresentation.card)
+        .background(highlight ? Color.accentColor.opacity(0.28) : .clear, in: MapPresentation.card)
+        .overlay(MapPresentation.card.strokeBorder(stroke, lineWidth: highlight ? 2 : 1).allowsHitTesting(false))
+        .onHover { hovered = $0 }
+        .overlay {
+            if editable && model.draggedSpace == nil && model.draggedWindow == nil {
+                ResizeBorder(rect:space.rect,unit:unit,onResize:resize)
+            }
+        }
+        .overlay { SpaceDropHighlight(target:dropTarget).allowsHitTesting(false) }
+        .opacity(model.draggedSpace == space.id ? 0.55 : 1)
+        .overlay {
+            if editable, space.nativeWindow == nil {
+                WindowDropSurface(model:model,spaceID:space.id,hover:{ placement in windowTargeted = placement != nil },drop:{ window,_ in model.moveWindow(window,to:space.id) })
+            }
+        }
+    }
+
+    private var emptyTile: some View {
+        ZStack {
+            MapPresentation.tile.strokeBorder(.secondary.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                .contentShape(MapPresentation.tile).onTapGesture(perform: open)
+            VStack(spacing: 8) {
+                if editable {
+                    Label(choosing ? "Elegir este espacio" : model.draggedWindow == nil ? "Arrastrá una app acá" : "Soltá para mover", systemImage: "rectangle.dashed")
+                        .font(.callout).foregroundStyle(.secondary).allowsHitTesting(false)
+                } else {
+                    Image(systemName: "rectangle.dashed").font(.title2).foregroundStyle(.secondary)
+                }
+                if canDelete {
+                    Button(role: .destructive) { model.removeEmptySpace(space.id) } label: {
+                        Label("Eliminar", systemImage: "trash").padding(.horizontal, 4)
+                    }
+                    .controlSize(.small).buttonStyle(.bordered)
+                    .help("Eliminar espacio vacío · ⌘Z para deshacer")
+                    .accessibilityLabel("Eliminar espacio vacío")
                 }
             }
-            .overlay { SpaceDropHighlight(target:dropTarget).allowsHitTesting(false) }
-            .opacity(model.draggedSpace == space.id ? 0.55 : 1)
-            .overlay {
-                if editable, space.nativeWindow == nil {
-                    WindowDropSurface(model:model,spaceID:space.id,hover:{ placement in windowTargeted = placement != nil },drop:{ window,_ in model.moveWindow(window,to:space.id) })
-                }
-            }
-            .overlay {
-                if windowTargeted && model.draggedWindow != nil {
-                    RoundedRectangle(cornerRadius:10).stroke(Color.accentColor,lineWidth:2).allowsHitTesting(false)
-                }
-            }
+        }
     }
     private var header: some View {
         HStack(spacing:4) {
@@ -441,17 +495,25 @@ private struct SpaceMiniCard: View {
                     ForEach(0..<3) { _ in HStack(spacing:2) { Circle().frame(width:3,height:3); Circle().frame(width:3,height:3) } }
                 }.foregroundStyle(.secondary).frame(width:14).accessibilityHidden(true)
             }
-            if chosen { Image(systemName: "checkmark.circle.fill").foregroundStyle(.tint).accessibilityLabel("Seleccionado") }
+            if chosen { Image(systemName: focused ? "keyboard.fill" : "checkmark.circle.fill").foregroundStyle(.tint) }
             if space.nativeWindow != nil { Image(systemName:"arrow.up.left.and.arrow.down.right").font(.caption2) }
-            if origin { Image(systemName:"circle.inset.filled").font(.system(size:7)).help("Origen del gesto") }
-            if !badge.isEmpty { Text(badge).font(.caption.weight(.bold)).foregroundStyle(.tint) }
-            Text(model.displayName(space)).font(.system(size:13,weight:.medium)).lineLimit(2)
+            if origin { Image(systemName:"circle.inset.filled").font(.system(size:9)).help("Espacio actual") }
+            Text(model.displayName(space)).font(.system(size:13,weight:.semibold)).lineLimit(1).truncationMode(.tail)
             Spacer(minLength:0)
+            if space.createdForWindow == true {
+                Image(systemName: "clock").font(.caption).foregroundStyle(.secondary)
+                    .help("Se retira al mover la última ventana. Para conservarlo, usá el menú del espacio.")
+            }
+            if !badge.isEmpty {
+                Text(badge).font(.system(size: 12, weight: .bold)).foregroundStyle(.tint)
+                    .padding(.horizontal, 5).frame(height: 19).background(Color.accentColor.opacity(0.12), in: Capsule()).fixedSize()
+            }
         }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.leading).contentShape(Rectangle())
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { open() }
             .accessibilityLabel("Espacio completo: \(model.displayName(space))")
+            .accessibilityValue(chosen ? "Seleccionado" : origin ? "Actual" : "")
             .help(editable ? "Arrastrá este encabezado: bordes para insertar, centro para intercambiar" : model.displayName(space))
     }
 }
@@ -464,7 +526,13 @@ struct SpatialHUDView: View {
         VStack(spacing:8) {
             HStack {
                 Text(display.builtin ? "MacBook" : display.name).font(.caption.weight(.medium))
-                Spacer(); Text("Soltá para abrir").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                if let selection = model.gestureSelection {
+                    Text(selection.isAtOrigin
+                         ? (selection.atBoundary ? "Borde del mapa" : "Soltá para cancelar")
+                         : (selection.atBoundary ? "Límite · soltá para abrir" : "Soltá para abrir"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             ScrollViewReader { proxy in
                 ScrollView([.horizontal,.vertical]) {

@@ -188,6 +188,8 @@ struct SettingsView: View {
             }
         }
         Section("Cómo organizar") {
+            guide("keyboard", "Recorrer el mapa", "Usá las flechas y presioná Return para abrir. Con ⌫ podés eliminar un espacio vacío seleccionado. ⌘Z deshace el último cambio.")
+            guide("plus", "Crear un espacio", "Al arrastrar una app al +, el espacio se retira cuando movés la última ventana. Para conservarlo, usá el menú de la tarjeta o crealo con un clic en +.")
             guide("rectangle.split.2x1", "Dividir o apilar", "Arrastrá una app al borde de otra para dividir el espacio o al centro para apilarlas.")
             guide("arrow.up.and.down.and.arrow.left.and.right", "Mover un espacio", "Arrastrá su encabezado. Soltalo sobre un borde para insertarlo o en el centro para intercambiar posiciones.")
             guide("display.2", "Desconectar una pantalla", "Los grupos se separan en espacios vecinos y las pilas se conservan. Al reconectar, se reúnen los grupos que no hayas modificado.")
@@ -207,6 +209,9 @@ struct SettingsView: View {
                 Text(draft.threshold.formatted(.percent.precision(.fractionLength(1)))).monospacedDigit().frame(width: 58)
             }
             Toggle("Invertir direcciones", isOn: $draft.invert)
+            Toggle("Saltar espacios vacíos al deslizar", isOn: Binding(
+                get: { draft.skipEmptySpaces == true }, set: { draft.skipEmptySpaces = $0 ? true : nil }))
+            Text("Deslizá para avanzar. Sin levantar los dedos, seguí moviéndolos para recorrer el mapa o volvé al origen para cancelar.").font(.callout).foregroundStyle(.secondary)
         }
         Section("Combinaciones") {
             GestureTable(bindings: $draft.bindings)

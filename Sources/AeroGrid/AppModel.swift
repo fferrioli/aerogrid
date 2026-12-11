@@ -9,6 +9,8 @@ final class AppModel: ObservableObject {
     @Published var state = RuntimeState()
     @Published var message = "Iniciando AeroGrid…"
     @Published var organizationError: String?
+    @Published private(set) var removalNotice: String?
+    private var removalGeneration = 0
     @Published private(set) var setups: [Setup] = []
     @Published private(set) var missingBundleIDs: [String] = []
     @Published var gestureMessage = "Deslizá los dedos para probar un gesto"
@@ -69,6 +71,8 @@ final class AppModel: ObservableObject {
     @Published var editingOrganization = false
     var organizationMenuOpen = false
     @Published var gestureSelection: NavigationSelection?
+    @Published var keyboardSelection: NavigationSelection?
+    var organizerDisplayID: String?
     private var gestureScope: Scope?
     var diagnosticsDirectory: URL { directory.appendingPathComponent(DiagnosticLogFile.directoryName, isDirectory: true) }
     private let diagnostics: DiagnosticHistory
@@ -295,6 +299,9 @@ final class AppModel: ObservableObject {
             let hints = self.engine.navigationHints()
             DispatchQueue.main.async {
                 self.busy = false
+                if self.overviewVisible, error == nil, self.state.dynamicMap?.undo.last != state.dynamicMap?.undo.last {
+                    self.showRemovalNotice(action: action.name, change: state.dynamicMap?.undo.last)
+                }
                 if self.state != state { self.state = state }
                 if self.desktop != observed { self.desktop = observed }
                 if self.navigationHints != hints { self.navigationHints = hints }
@@ -329,6 +336,22 @@ final class AppModel: ObservableObject {
                     break
                 }
             }
+        }
+    }
+    private func showRemovalNotice(action: String, change: OrganizationUndo?) {
+        removalGeneration += 1
+        removalNotice = nil
+        guard action != "undo", let change else { return }
+        if action == "removeEmptySpace" {
+            removalNotice = "Espacio eliminado"
+        } else if change.before.spaces.contains(where: { old in
+            old.createdForWindow == true && !change.after.spaces.contains { $0.id == old.id }
+        }) {
+            removalNotice = "Espacio temporal retirado"
+        } else { return }
+        let generation = removalGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            if self?.removalGeneration == generation { self?.removalNotice = nil }
         }
     }
     private func recordRejected(_ action: DiagnosticAction, reason: String) {
@@ -574,7 +597,7 @@ final class AppModel: ObservableObject {
         let displayName = desktop?.displays.first { $0.id == swipe.displayID }?.name
             ?? "Pantalla activa"
         let action = binding.map { GestureOptions.name($0.action) } ?? "Sin asignar"
-        gestureMessage = "\(swipe.fingers) dedos · \(GestureOptions.modifier(swipe.modifiers)) · \(GestureOptions.direction(swipe.direction)) · \(displayName) · \(action)"
+        if gestureSelection == nil { gestureMessage = "\(swipe.fingers) dedos · \(GestureOptions.modifier(swipe.modifiers)) · \(GestureOptions.direction(swipe.direction)) · \(displayName) · \(action)" }
         guard !paused, !pauseChanging, !testingGestures, backendReady, let binding else { return }
         switch binding.action {
         case "navigate": break // Contact sessions preview now and commit on explicit lift.
@@ -639,6 +662,7 @@ final class AppModel: ObservableObject {
                 if !moved && selection.isAtOrigin {
                     diagnostics.event("gesture-navigation", ["event": "boundary", "direction": swipe.direction.rawValue], repeating: "gesture-boundary")
                 }
+                keyboardSelection = nil
                 gestureSelection = selection
                 gestureMessage = moved ? "Selección pendiente · soltá para abrir" : "Borde del mapa · soltá o volvé al origen"
                 scheduleNavigationHUD()
@@ -690,6 +714,7 @@ final class AppModel: ObservableObject {
             DispatchQueue.main.async { self.closeOverview?(false) }
         }
     }
+    func keepSpace(_ id: String) { perform("keepSpace", cells: [id]) { try $0.keepSpace(id) } }
     func removeEmptySpace(_ id: String) { perform("removeEmptySpace", cells: [id]) { try $0.removeEmptySpace(id) } }
     func renameSpace(_ id: String, name: String) { perform("renameSpace", cells: [id]) { try $0.renameSpace(id, name: name) } }
     func prepareMerge(_ id: String, into target: String) {
@@ -791,7 +816,10 @@ final class AppModel: ObservableObject {
     }
     func undoOrganization() { perform("undo") { try $0.undo() } }
     func createSpace(near: String? = nil, moving: WindowIdentity? = nil, displayID: String? = nil) {
-        let display = displayID ?? targetDisplay()
+        let sourceDisplay = near.flatMap { id in
+            desktop?.displays.first { display in boardSpaces(display).contains { $0.id == id } }?.id
+        }
+        let display = displayID ?? sourceDisplay ?? targetDisplay()
         perform("createSpace", cells: near.map { [$0] } ?? [], display: display, window: moving) { engine in
             _ = try engine.createSpace(nearID: near, displayID: display, moving: moving)
         }

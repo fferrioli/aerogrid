@@ -66,6 +66,7 @@ public struct Configuration: Codable, Equatable {
     public var targeting: Targeting = .pointer
     public var threshold: Double = 0.055
     public var invert = false
+    public var skipEmptySpaces: Bool?
     public var bindings: [GestureBinding]
     public var automaticLayouts = true
     public var compactMinimumWidth: Double = 650

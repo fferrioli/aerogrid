@@ -100,3 +100,17 @@ final class HeldExplorationTests:XCTestCase {
         return (events,repositions)
     }
 }
+
+extension HeldExplorationTests {
+    func testTinyDriftAfterCooldownDoesNotSpendOldMotion() {
+        for invert in [false, true] {
+            var input = ContactFrameRecognizer()
+            _ = feed(&input, touches(0, phase: .began), 0, invert: invert)
+            XCTAssertEqual(steps(feed(&input, touches(0.06), 0.05, invert: invert)).count, 1)
+            XCTAssertEqual(steps(feed(&input, touches(0.12), 0.65, invert: invert)).count, 1)
+            XCTAssertTrue(feed(&input, touches(0.24), 0.70, invert: invert).isEmpty)
+            XCTAssertTrue(feed(&input, touches(0.2401), 0.82, invert: invert).isEmpty)
+            XCTAssertEqual(steps(feed(&input, touches(0.26), 0.85, invert: invert)).count, 1)
+        }
+    }
+}

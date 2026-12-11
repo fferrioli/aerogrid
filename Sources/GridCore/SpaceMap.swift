@@ -103,6 +103,8 @@ public struct Space: Codable, Equatable, Identifiable {
     public var sourceID: String?
     public var nativeWindow: WindowIdentity?
     public var userCreated: Bool = false
+    /// Only set for a new card made by dropping a normal window on +.
+    public var createdForWindow: Bool?
     public var joinedWhileFolded: Bool? = nil
     public var spanColumns: Int? = nil
     public var spanRows: Int? = nil
