@@ -4,7 +4,7 @@ import GridCore
 
 /// Renders the production view without starting input, opening windows, or touching user state.
 enum OrganizerPreview {
-    static func render(to url: URL, merge: Bool = false) throws {
+    static func render(to url: URL, merge: Bool = false, search: Bool = false) throws {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let config = Configuration(backendPath: "/usr/bin/false")
@@ -34,9 +34,10 @@ enum OrganizerPreview {
             var empty = Space(name: "Vacío", row: 2, column: 0, workspace: "preview-empty", preferredRole: "external")
             empty.userCreated = true
             model.state.dynamicMap?.spaces.append(empty)
+            if search { model.beginSearch() }
             content = AnyView(OverviewView(model:model))
         }
-        let size = merge ? CGSize(width:620,height:560) : MapPresentation.panelSize(displays:Array((model.desktop?.displays ?? []).prefix(1)),model:model,editable:true)
+        let size = search ? MapPresentation.searchSize : merge ? CGSize(width:620,height:560) : MapPresentation.panelSize(displays:Array((model.desktop?.displays ?? []).prefix(1)),model:model,editable:true)
         try render(content, size: size, to: url)
     }
 

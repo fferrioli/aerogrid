@@ -253,13 +253,14 @@ import GridCore
         let wasVisible = overview?.isVisible == true
         overview?.orderOut(nil); overview?.contentView = nil
         model?.keyboardSelection = nil
+        model?.organizerSearch = nil
         model?.overviewVisible = false; model?.endDrag(); model?.editingOrganization = false; departedAt = nil; lastOpened = Date()
         if restoreFocus && wasVisible { model?.restoreOverviewFocus() }
     }
     private func checkTopAccess() {
         if NSEvent.pressedMouseButtons == 0 && model?.organizingDrag == true { model?.endDrag() }
         if let overview, overview.isVisible {
-            guard openedByHover, model?.organizingDrag != true, model?.editingOrganization != true, menuDepth == 0, NSEvent.pressedMouseButtons == 0 else { departedAt = nil; return }
+            guard openedByHover, model?.organizerSearch == nil, model?.organizingDrag != true, model?.editingOrganization != true, menuDepth == 0, NSEvent.pressedMouseButtons == 0 else { departedAt = nil; return }
             if overview.frame.insetBy(dx:-30,dy:-35).contains(NSEvent.mouseLocation) { departedAt = nil }
             else if let departedAt, Date().timeIntervalSince(departedAt) > 0.65 { closeOverview(restoreFocus:true) }
             else if departedAt == nil { departedAt = Date() }
@@ -386,6 +387,13 @@ struct AeroGridMain {
             catch { fputs("\(error.localizedDescription)\n", stderr); exit(1) }
             return
         }
+        if args.first == "--verify-organizer-fixtures" {
+            do {
+                guard args.count == 2 else { throw GridError.invalid("Use scripts/run-live-smoke.py --organizer") }
+                try OrganizerVerification.run(token: args[1])
+            } catch { fputs("\(error.localizedDescription)\n", stderr); exit(1) }
+            return
+        }
         if args.first == "--verify-dynamic-fixtures" {
             do {
                 guard args.count == 2 || (args.count == 3 && args[2] == "--normal-only") else {
@@ -417,8 +425,8 @@ struct AeroGridMain {
             return
         }
         if args.first == "--render-organizer" {
-            guard args.count == 2 || (args.count == 3 && args[2] == "--merge") else { fputs("Usage: --render-organizer PATH [--merge]\n", stderr); exit(1) }
-            do { try OrganizerPreview.render(to: URL(fileURLWithPath: args[1]), merge: args.count == 3) }
+            guard args.count == 2 || (args.count == 3 && ["--merge", "--search"].contains(args[2])) else { fputs("Usage: --render-organizer PATH [--merge|--search]\n", stderr); exit(1) }
+            do { try OrganizerPreview.render(to: URL(fileURLWithPath: args[1]), merge: args.last == "--merge", search: args.last == "--search") }
             catch { fputs("\(error.localizedDescription)\n", stderr); exit(1) }
             return
         }
@@ -508,8 +516,11 @@ final class OrganizerPanel: NSPanel {
     override var canBecomeMain: Bool { false }
     weak var organizer: AppModel?
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown, attachedSheet == nil, !(firstResponder is NSTextView),
-           organizer?.handleOrganizerKey(event) == true { return }
+        if event.type == .keyDown, attachedSheet == nil, let organizer {
+            if organizer.organizerSearch != nil {
+                if organizer.handleSearchKey(event) { return }
+            } else if !(firstResponder is NSTextView), organizer.handleOrganizerKey(event) { return }
+        }
         super.sendEvent(event)
     }
     var onCancel: (() -> Void)?

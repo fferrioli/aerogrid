@@ -188,6 +188,7 @@ struct SettingsView: View {
             }
         }
         Section("Cómo organizar") {
+            guide("magnifyingglass", "Buscar una ventana", "Con el mapa abierto, usá ⌘F y escribí el nombre de la app, de la ventana o del espacio. Para darle un nombre a un espacio, elegí Renombrar en su menú.")
             guide("keyboard", "Recorrer el mapa", "Usá las flechas y presioná Return para abrir. Con ⌫ podés eliminar un espacio vacío seleccionado. ⌘Z deshace el último cambio.")
             guide("plus", "Crear un espacio", "Al arrastrar una app al +, el espacio se retira cuando movés la última ventana. Para conservarlo, usá el menú de la tarjeta o crealo con un clic en +.")
             guide("rectangle.split.2x1", "Dividir o apilar", "Arrastrá una app al borde de otra para dividir el espacio o al centro para apilarlas.")
