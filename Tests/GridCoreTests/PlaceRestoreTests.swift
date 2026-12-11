@@ -47,17 +47,57 @@ final class PlaceRestoreTests: XCTestCase {
         XCTAssertFalse(events.joined().contains("app.editor"))
     }
 
+    /// Restarts the engine on the current state with a boot marker persisted by an earlier session.
+    private func useMarker(_ boot: String?) throws {
+        var map = engine.map
+        map.placeRestore = boot.map { PlaceRestoreState(boot: $0) }
+        var state = RuntimeState()
+        state.dynamicMap = map
+        engine = try DynamicEngine(configuration: config, state: state, backend: backend, now: { self.clock })
+        engine.newBootPlaceRestoreInterval = 300
+    }
+
     func testFirstSampleOfANewBootRestoresEvenLongAfterLogin() throws {
         // An automatic login after an update, then AeroGrid opened hours later: no login deadline applies.
-        engine.newBootPlaceRestoreInterval = 300
+        try useMarker("7E1C2A4B-0000-4000-8000-000000000001")
         try engine.refresh()
         XCTAssertEqual(try backend.windows(workspace: home.workspace), [101, 102])
         XCTAssertEqual(engine.map.placeRestore?.boot, "new")
+        XCTAssertEqual(engine.map.placeRestore?.automaticUntil, clock.addingTimeInterval(300))
+    }
+
+    func testMissingOrLegacyMarkerDoesNotProveANewBoot() throws {
+        // A clean install, an older build or a kern.boottime marker can all belong to the current session.
+        for marker in [nil, "1765432100"] as [String?] {
+            try setUpWithError()
+            try useMarker(marker)
+            try engine.refresh()
+            XCTAssertTrue(backend.model.windowMoves.isEmpty, marker ?? "nil")
+            XCTAssertNil(engine.placeRestoreDeadline, marker ?? "nil")
+            XCTAssertNil(engine.map.placeRestore?.automaticUntil, marker ?? "nil")
+        }
+    }
+
+    func testRestartInsideTheNewBootWindowContinuesIt() throws {
+        backend.model.setWindows(try XCTUnwrap(backend.model.screen.windows).filter { $0.id == 101 })
+        try useMarker("7E1C2A4B-0000-4000-8000-000000000001")
+        try engine.refresh()
+        XCTAssertEqual(backend.model.windowMoves, [101])
+
+        // AeroGrid quits or crashes two minutes into the window; the browser opens after the restart.
+        clock.addTimeInterval(120)
+        engine = try DynamicEngine(configuration: config, state: engine.state, backend: backend, now: { self.clock })
+        engine.newBootPlaceRestoreInterval = 300
+        backend.model.setWindows(try XCTUnwrap(backend.model.screen.windows)
+            + [WindowInfo(id: 102, pid: 22, boot: "new", workspace: other.workspace, bundleID: "app.browser")])
+        try engine.refresh()
+        XCTAssertEqual(try backend.windows(workspace: home.workspace), [101, 102])
+        XCTAssertEqual(engine.placeRestoreDeadline, clock.addingTimeInterval(180))
     }
 
     func testNewBootRestorationWindowCloses() throws {
         backend.model.setWindows(try XCTUnwrap(backend.model.screen.windows).filter { $0.id == 101 })
-        engine.newBootPlaceRestoreInterval = 300
+        try useMarker("7E1C2A4B-0000-4000-8000-000000000001")
         try engine.refresh()
         XCTAssertEqual(try backend.windows(workspace: home.workspace), [101])
         clock.addTimeInterval(301)

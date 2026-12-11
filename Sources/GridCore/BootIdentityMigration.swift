@@ -78,7 +78,8 @@ extension RuntimeState {
             map.pending = PendingOrganization(before: checkpoint(pending.before), desiredHomes: pending.desiredHomes.map { migrate($0, at: \.boot) })
         }
         if let restore = map.placeRestore, isLegacy(restore.boot) {
-            map.placeRestore = PlaceRestoreState(boot: boot, restored: restore.restored.map(identity), userPlaced: restore.userPlaced.map(identity))
+            map.placeRestore = PlaceRestoreState(boot: boot, restored: restore.restored.map(identity), userPlaced: restore.userPlaced.map(identity),
+                                                 automaticUntil: restore.automaticUntil)
         }
         dynamicMap = map
         return true

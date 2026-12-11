@@ -347,12 +347,20 @@ public final class DynamicEngine {
     private func trackPlaceMovement(_ desktop: Desktop, inferUserPlacement: Bool) {
         let inventory = desktop.windows ?? []
         guard let boot = inventory.first?.boot ?? desktop.windowHomes?.first?.boot else { return }
-        if map.placeRestore?.boot != boot {
-            editMap { $0.placeRestore = PlaceRestoreState(boot: boot) }
-            if let interval = newBootPlaceRestoreInterval {
-                let deadline = now().addingTimeInterval(interval)
-                if placeRestoreDeadline.map({ $0 < deadline }) ?? true { placeRestoreDeadline = deadline }
+        if map.placeRestore?.boot == boot {
+            // A restart inside the window opened for this boot continues it instead of losing the remainder.
+            if newBootPlaceRestoreInterval != nil, let until = map.placeRestore?.automaticUntil,
+               placeRestoreDeadline.map({ $0 < until }) ?? true {
+                placeRestoreDeadline = until
             }
+        } else {
+            // Only a recorded, current-format marker from another boot proves a new boot. A missing marker (clean
+            // install or an older build) or a legacy kern.boottime marker can belong to this same session.
+            let previous = map.placeRestore?.boot
+            let provenNewBoot = previous.map { Int64($0) == nil } ?? false
+            let deadline = newBootPlaceRestoreInterval.flatMap { provenNewBoot ? now().addingTimeInterval($0) : nil }
+            editMap { $0.placeRestore = PlaceRestoreState(boot: boot, automaticUntil: deadline) }
+            if let deadline, placeRestoreDeadline.map({ $0 < deadline }) ?? true { placeRestoreDeadline = deadline }
         }
         guard inferUserPlacement else { return }
         let linked = Set(map.fullscreens.map(\.identity))
@@ -741,8 +749,15 @@ public final class DynamicEngine {
             isProcessAlive($0.key) && observedAt - $0.value < Self.relaunchInterval
         }
         for (bundle, members) in appWindows() {
-            // A replacement is still waiting for the departing instance: keep that instance's card.
-            if let pending = relaunchPlaces[bundle], members.contains(where: { $0.pid != pending.identity.pid }) { continue }
+            // A replacement is still waiting for the departing instance: keep that instance's card, but a
+            // replacement that shows several windows meanwhile is as ambiguous as any other multi-window owner.
+            if let pending = relaunchPlaces[bundle], members.contains(where: { $0.pid != pending.identity.pid }) {
+                let replacements = members.filter { $0.pid != pending.identity.pid }
+                if replacements.count > 1 || replacements.contains(where: hasOtherWindows) {
+                    for member in replacements { multiwindowRelaunchOwners[member.pid] = observedAt }
+                }
+                continue
+            }
             let ambiguous = members.count > 1 || members.contains { hasOtherWindows($0) }
             if ambiguous { for member in members { multiwindowRelaunchOwners[member.pid] = observedAt } }
             guard !ambiguous, let window = members.first, window.ruled != true,
@@ -781,14 +796,27 @@ public final class DynamicEngine {
                 continue
             }
             // An updater or a slow quit can keep the departing instance alive after its replacement opens.
-            // Wait for it within the same interval instead of giving the card up.
-            if isProcessAlive(place.identity.pid) || members.contains(where: { $0.pid == place.identity.pid }) { continue }
+            // Wait for it within the same interval instead of giving the card up. Only a windowed card and a
+            // windowed replacement can wait: a native fullscreen replacement gets its own card as soon as it
+            // is seen, so a later return would only report a place it never reached.
+            if isProcessAlive(place.identity.pid) || members.contains(where: { $0.pid == place.identity.pid }) {
+                let replacements = members.filter { $0.pid != place.identity.pid }
+                if place.fullscreenHome != nil
+                    || replacements.contains(where: { $0.nativeFullscreen || $0.nativeSpace == "fullscreen" }) {
+                    relaunchPlaces.removeValue(forKey: bundle)
+                }
+                continue
+            }
             relaunchPlaces.removeValue(forKey: bundle)
             guard members.count == 1, let window = members.first else { continue }
             let sampleTime = now()
             let homeID = place.fullscreenHome ?? place.card.id
+            // A setup or a manual restore that already placed the replacement while it waited has the last word.
             guard window.boot == place.identity.boot, window.ruled != true, !hasOtherWindows(window),
+                  multiwindowRelaunchOwners[window.pid].map({ observedAt - $0 < Self.relaunchInterval }) != true,
                   map.placeRestore?.userPlaced.contains(window.identity) != true,
+                  map.placeRestore?.restored.contains(window.identity) != true,
+                  !map.fullscreens.contains(where: { $0.identity == window.identity }),
                   let home = map.spaces.first(where: { $0.id == homeID && $0.workspace == place.card.workspace
                       && $0.nativeWindow == nil }),
                   place.fullscreenHome != nil || home.hiddenFullscreenHome != true else { continue }
