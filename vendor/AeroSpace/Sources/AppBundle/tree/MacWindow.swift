@@ -12,6 +12,7 @@ func gridUnhiddenFloatingRect(position: CGPoint, size: CGSize, workspace: Rect) 
 final class MacWindow: Window {
     let macApp: MacApp
     private var prevUnhiddenProportionalPositionInsideWorkspaceRect: CGPoint?
+    private var gridPendingFloatingSize: CGSize?
 
     @MainActor
     private init(_ id: UInt32, _ actor: MacApp, lastFloatingSize: CGSize?, parent: NonLeafTreeNodeObject, adaptiveWeight: CGFloat, index: Int) {
@@ -141,6 +142,8 @@ final class MacWindow: Window {
     @MainActor
     func hideInCorner(_ corner: OptimalHideCorner) async throws {
         guard let nodeMonitor else { return }
+        gridRaisedOver = nil
+        gridRaiseOnce = false
         // Don't accidentally override prevUnhiddenEmulationPosition in case of subsequent `hideInCorner` calls
         if !isHiddenInCorner {
             guard let windowRect = try await getAxRect(.cancellable) else { return }
@@ -185,11 +188,12 @@ final class MacWindow: Window {
             case .floatingWindow:
                 let frame = gridUnhiddenFloatingRect(position: prevUnhiddenProportionalPositionInsideWorkspaceRect,
                     size: lastFloatingSize ?? .zero, workspace: nodeWorkspace.workspaceMonitor.rect)
-                setAxFrame(frame.topLeftCorner, nil)
+                setAxFrame(frame.topLeftCorner, gridPendingFloatingSize)
             case .macosNativeFullscreenWindow, .macosNativeHiddenAppWindow, .macosNativeMinimizedWindow,
                  .macosPopupWindow, .tiling, .rootTilingContainer, .shimContainerRelation: break
         }
 
+        gridPendingFloatingSize = nil
         self.prevUnhiddenProportionalPositionInsideWorkspaceRect = nil
     }
 
@@ -207,6 +211,19 @@ final class MacWindow: Window {
 
     override func getAxRect(_ cm: CancellationMode) async throws -> Rect? {
         try await macApp.getAxRect(windowId, cm)
+    }
+
+    /// A parked window must remain in its corner until the workspace is shown.
+    @MainActor func gridSetFloatingFrame(_ point: CGPoint, size: CGSize, in workspace: Workspace) {
+        lastFloatingSize = size
+        if isHiddenInCorner {
+            gridPendingFloatingSize = size
+            let rect = workspace.workspaceMonitor.rect
+            prevUnhiddenProportionalPositionInsideWorkspaceRect = CGPoint(
+                x: (point.x - rect.minX) / max(1, rect.width), y: (point.y - rect.minY) / max(1, rect.height))
+            return
+        }
+        setAxFrame(point, size)
     }
 
     @MainActor override func getGridSnapshotRect(_ cm: CancellationMode) async throws -> Rect? {

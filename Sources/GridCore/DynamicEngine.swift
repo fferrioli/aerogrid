@@ -2049,6 +2049,32 @@ public final class DynamicEngine {
         recordUserPlaced([window.identity])
         return source.id
     }
+    public func setWindowMode(_ mode: WindowMode, for expected: WindowInfo, requireFocus: Bool = false) throws {
+        guard expected.mode != mode else { return }
+        func validWindow() throws -> WindowInfo {
+            guard let window = windows.first(where: { $0.identity == expected.identity }),
+                  window.workspace == expected.workspace, window.canChangeMode, window.mode == expected.mode,
+                  !requireFocus || observed?.focusedWindow == window.id else {
+                throw GridError.invalid("La ventana cambió. Volvé a elegirla en el mapa.")
+            }
+            return window
+        }
+        try organize(mode.title, validate: { _ = try validWindow() }) {
+            let live = try validWindow()
+            guard let space = map.spaces.first(where: { $0.workspace == live.workspace && $0.nativeWindow == nil }),
+                  let desktop = observed,
+                  let display = desktop.displays.first(where: { $0.monitor == live.monitor || desktop.visible[$0.monitor] == live.workspace })
+                      ?? desktop.displays.first(where: { $0.id == space.preferredDisplay }) ?? desktop.displays.first else { throw GridError.stale }
+            let layout = try snapshot(space).changingMode(of: live, to: mode, in: space, display: display, history: map.undo)
+            try backend.restore(workspace: live.workspace, snapshot: layout.json())
+            guard let changed = try readDesktop().windows?.first(where: { $0.identity == live.identity }),
+                  changed.canChangeMode, changed.workspace == live.workspace, changed.mode == mode else {
+                throw GridError.unavailable("No se pudo aplicar el cambio a esta ventana.")
+            }
+            markEdited(space.id)
+            recordUserPlaced([live.identity])
+        }
+    }
     public func placeWindow(_ identity: WindowIdentity, in destinationID: String, group: Set<UInt32>, placement: WindowPlacement, expectedTarget: LayoutNode? = nil, expectedSourceWorkspace: String? = nil) throws {
         try organize("Distribuir ventana", moving: identity) {
             guard let live = self.windows.first(where: { $0.identity == identity }) else { throw GridError.invalid("La ventana ya no está disponible con el mismo dueño") }

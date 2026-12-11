@@ -51,6 +51,7 @@ struct GridFloat: Codable {
     var id: UInt32
     var pid: Int32
     var x: Double; var y: Double; var width: Double; var height: Double
+    var pinned: Bool?
 }
 struct GridLayoutSnapshot: Codable {
     var version = 1
@@ -536,6 +537,10 @@ struct GridLayoutCommand: Command {
                     "appName": window.app.name ?? "Application", "bundleID": window.app.rawAppBundleId ?? "",
                     "nativeFullscreen": native,
                     "nativeSpace": gridClassifyNativeSpace(windowSpaces: spaceIDs, displays: nativeDisplaySnapshot).rawValue]
+                if window.isFloating && window.gridPinned {
+                    value["pinned"] = true
+                    if window.gridRaiseFailed { value["raiseFailed"] = true }
+                }
                 if ownsBackendUI && gridWindowHasWorkspaceRule(window) { value["ruled"] = true }
                 if native, let monitor = gridNativeMonitor(windowSpaces: spaceIDs, displays: nativeDisplaySnapshot)?.monitorId_oneBased { value["nativeMonitor"] = monitor }
                 inventory.append(value)
@@ -632,7 +637,7 @@ struct GridLayoutCommand: Command {
         var floats: [GridFloat] = []
         for w in ws.floatingWindows {
             if let r = try await w.getGridSnapshotRect(.nonCancellable) {
-                floats.append(GridFloat(id: w.windowId, pid: w.app.pid, x: (r.minX - rect.minX) / max(rect.width, 1), y: (r.minY - rect.minY) / max(rect.height, 1), width: r.width / max(rect.width, 1), height: r.height / max(rect.height, 1)))
+                floats.append(GridFloat(id: w.windowId, pid: w.app.pid, x: (r.minX - rect.minX) / max(rect.width, 1), y: (r.minY - rect.minY) / max(rect.height, 1), width: r.width / max(rect.width, 1), height: r.height / max(rect.height, 1), pinned: w.gridPinned ? true : nil))
             }
         }
         if ws.macOsNativeFullscreenWindowsContainer.children.isEmpty {
@@ -676,6 +681,7 @@ struct GridLayoutCommand: Command {
             if let id = n.id {
                 guard let w = allowed[id], w.app.pid == n.pid else { return }
                 w.bind(to: parent, adaptiveWeight: n.weight, index: INDEX_BIND_LAST)
+                w.gridPinned = false; w.gridRaiseOnce = false
                 w.isFullscreen = n.fullscreen ?? false; used.insert(id)
             } else {
                 let c = TilingContainer(parent: parent, adaptiveWeight: n.weight, n.orientation == "v" ? .v : .h, Layout(rawValue: n.layout ?? "tiles") ?? .tiles, index: INDEX_BIND_LAST)
@@ -687,9 +693,15 @@ struct GridLayoutCommand: Command {
         let r = ws.workspaceMonitor.visibleRect
         for f in saved.floating {
             guard let w = allowed[f.id], w.app.pid == f.pid, !used.contains(f.id) else { continue }
+            w.gridRaiseOnce = !w.isFloating && ws.isVisible
+            w.gridPinned = f.pinned == true
+            w.isFullscreen = false
             w.bindAsFloatingWindow(to: ws); used.insert(f.id)
             let width = max(100, min(r.width, f.width * r.width)), height = max(100, min(r.height, f.height * r.height))
-            w.setAxFrame(CGPoint(x: r.minX + max(0, min(r.width - width, f.x * r.width)), y: r.minY + max(0, min(r.height - height, f.y * r.height))), CGSize(width: width, height: height))
+            let point = CGPoint(x: r.minX + max(0, min(r.width - width, f.x * r.width)), y: r.minY + max(0, min(r.height - height, f.y * r.height)))
+            let size = CGSize(width: width, height: height)
+            if let mac = w as? MacWindow { mac.gridSetFloatingFrame(point, size: size, in: ws) }
+            else { w.setAxFrame(point, size) }
         }
         // New windows retain floating/tiling membership; missing windows simply vanish.
         for w in normal where !used.contains(w.windowId) {

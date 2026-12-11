@@ -121,6 +121,10 @@ For optional window images, click the eye in **Tus espacios → Activar vistas p
 
 Snapshots load when opening the map or holding a navigation gesture. They stay in memory while the panel is open. No audio is captured. Use **Actualizar vistas previas** in the eye menu to refresh them. Search shows a larger snapshot of the selected result.
 
+Right-click a window in the map or in search to choose **En mosaico**, **Flotante** or **Flotante por encima**. The same choices appear under the active app in the menu bar icon’s right-click menu. For overlapping windows use the card’s **Modo de ventana** submenu. A floating window leaves the split and can be moved or resized normally. Rejoining tries to restore its previous slot when the remaining panes are unchanged. Use ⌘Z in the map to undo a mode change.
+
+The pin asks macOS to raise the floating window when switching to another app in the same visible workspace. It leaves keyboard focus in the other app. The owner may refuse. It does not cross desktops, take over fullscreen, or force ordering between windows of the same app.
+
 Press ⌘F in the organizer to search all displays by app, window title or space name. Use ↑ and ↓ to select a result, Return to open it, or Escape to return to the map. Right-click a normal space header and choose **Renombrar…** to give it a permanent name and keep its place when empty. **Usar nombre automático** switches the title back to the apps inside.
 
 Click **+** to reserve a space, or drop a window on **+** to make a temporary one. Moving the last window out also removes its temporary card when the inventory confirms it is safe. Use **Conservar cuando quede vacío** in the card menu to keep it. Existing cards keep their previous behavior. Closing an app alone never triggers this removal.

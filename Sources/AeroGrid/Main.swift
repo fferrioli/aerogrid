@@ -105,6 +105,17 @@ import GridCore
     }
     private func showActionsMenu() {
         let menu = makeActionsMenu(); menu.delegate = self; actionsMenu = menu
+        if let model, !model.paused, model.backendReady {
+            model.readActiveWindow { [weak self, weak menu] window in
+                guard let self, let menu, self.actionsMenu === menu,
+                      let index = menu.items.firstIndex(where: { $0.tag == 101 }),
+                      menu.items[index].submenu?.highlightedItem == nil else { return }
+                let item = self.activeWindowMenu(model, window: window)
+                item.tag = 101
+                menu.removeItem(at: index)
+                menu.insertItem(item, at: index)
+            }
+        }
         // Let the status item place its menu below the menu bar. A manual
         // popup at bounds.maxY can start above the screen and show scroll arrows.
         status?.menu = menu
@@ -122,6 +133,12 @@ import GridCore
         statusRow.tag = 100
         menu.addItem(statusRow)
         add("Tus espacios", "rectangle.3.group", #selector(openOverview))
+        if let model {
+            let focused = model.desktop?.windows?.first { $0.id == model.desktop?.focusedWindow }
+            let item = activeWindowMenu(model, window: focused)
+            item.tag = 101
+            menu.addItem(item)
+        }
         add("Deshacer organización", "arrow.uturn.backward", #selector(undoOrganization))
         add("Restaurar lugares", "square.grid.2x2", #selector(restorePlaces))
         if let setups = model?.setups, !setups.isEmpty {

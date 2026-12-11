@@ -345,7 +345,9 @@ final class AppModel: ObservableObject {
         removalGeneration += 1
         removalNotice = nil
         guard action != "undo", let change else { return }
-        if action == "removeEmptySpace" {
+        if action == "setWindowMode" {
+            removalNotice = "Ventana · \(change.label)"
+        } else if action == "removeEmptySpace" {
             removalNotice = "Espacio eliminado"
         } else if change.before.spaces.contains(where: { old in
             old.createdForWindow == true && !change.after.spaces.contains { $0.id == old.id }
@@ -741,6 +743,17 @@ final class AppModel: ObservableObject {
     }
     func moveSpace(_ id: String, to target: String) { perform("moveSpace", cells: [id, target]) { try $0.moveSpace(id, to: target) } }
     func insertSpace(_ id: String, beside target: String, edge: Direction) { perform("insertSpace", cells: [id, target], direction: edge) { try $0.insertSpace(id,beside:target,edge:edge) } }
+    func setWindowMode(_ mode: WindowMode, for window: WindowInfo, requireFocus: Bool = false) {
+        guard window.canChangeMode, mode != window.mode else { return }
+        perform("setWindowMode", window: window.identity) { try $0.setWindowMode(mode, for: window, requireFocus: requireFocus) }
+    }
+    func readActiveWindow(_ completion: @escaping (WindowInfo?) -> Void) {
+        queue.async {
+            let desktop = try? self.backend.desktop()
+            let window = desktop?.windows?.first { $0.id == desktop?.focusedWindow }
+            DispatchQueue.main.async { completion(window) }
+        }
+    }
     func moveWindow(_ window: WindowIdentity, to target: String) { perform("moveWindow", cells: [target], window: window) { try $0.moveWindow(window, to: target) } }
     func dropWindow(_ window: WindowIdentity, to target: String, layout: String, orientation: String) {
         perform("dropWindow", cells: [target], window: window) { try $0.moveWindow(window, to: target, layout: layout, orientation: orientation) }

@@ -24,6 +24,27 @@ private final class GridStatusTestWindow: Window {
         _ = await parseCommand(args).cmdOrDie.run(.defaultEnv, io)
         return io
     }
+    func testPinnedFloatRoundTripAndReturnToTiling() async throws {
+        let ws = focus.workspace
+        let w = TestWindow.new(id: 42, parent: ws.rootTilingContainer)
+        let original = await execute(["grid-layout", "snapshot"])
+        let json = original.stdout.joined()
+        var snapshot = try JSONDecoder().decode(GridLayoutSnapshot.self, from: Data(json.utf8))
+        snapshot.tree.children = []
+        snapshot.floating = [GridFloat(id: 42, pid: w.app.pid, x: 0.1, y: 0.2, width: 0.4, height: 0.5, pinned: true)]
+        let pin = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self)
+        let result = await execute(["grid-layout", "--data", pin, "restore"])
+        XCTAssertTrue(result.stderr.isEmpty)
+        XCTAssertTrue(w.gridPinned && w.isFloating)
+        let current = await execute(["grid-layout", "snapshot"])
+        let saved = try JSONDecoder().decode(GridLayoutSnapshot.self, from: Data(current.stdout.joined().utf8))
+        XCTAssertEqual(saved.floating.first?.pinned, true)
+        let restored = await execute(["grid-layout", "--data", json, "restore"])
+        XCTAssertTrue(restored.stderr.isEmpty)
+        XCTAssertFalse(w.isFloating)
+        XCTAssertFalse(w.gridPinned)
+    }
+
     func testManagementStatusRemainsReadOnlyWhileDisabled() async throws {
         let previous = TrayMenuModel.shared.isEnabled
         defer { TrayMenuModel.shared.isEnabled = previous }

@@ -77,7 +77,7 @@ func floatingGeometryMatches(_ first: [FloatingLayout], _ second: [FloatingLayou
     let orderedFirst = first.sorted { ($0.id, $0.pid) < ($1.id, $1.pid) }
     let orderedSecond = second.sorted { ($0.id, $0.pid) < ($1.id, $1.pid) }
     return zip(orderedFirst, orderedSecond).allSatisfy { a, b in
-        a.id == b.id && a.pid == b.pid && abs(a.x - b.x) < 0.000001 && abs(a.y - b.y) < 0.000001
+        a.id == b.id && a.pid == b.pid && (a.pinned == true) == (b.pinned == true) && abs(a.x - b.x) < 0.000001 && abs(a.y - b.y) < 0.000001
             && abs(a.width - b.width) < 0.000001 && abs(a.height - b.height) < 0.000001
     }
 }

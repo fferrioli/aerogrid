@@ -92,3 +92,9 @@ Accessibility approval is required for both apps. Optional private macOS APIs ar
 Only the controller uses ScreenCaptureKit. The opt-in preference and current screen capture authorization are independent. Permission prompts require a user action. Each visible organizer or navigation panel owns a cancellable snapshot session. Its request follows the displayed boards or one selected search result. The current space gets priority. The session discovers shareable windows once per request, validates window ID and owning PID, then takes individual images serially with no cursor or audio. The map caps work at 48 images of up to 512 pixels per side. Search requests one image of up to 960 pixels per side.
 
 Images are indexed by window ID, PID and boot identity and never enter the persisted model, logs or diagnostics. Closing the panel or changing the request invalidates outstanding results. Refresh is explicit, with no background stream or idle capture timer. Unavailable windows retain the existing icon and all actions.
+
+### Floating windows
+
+Window modes use the existing organization transaction, snapshot and recovery path. Before applying a choice, the controller verifies identity, workspace, current mode and, for the status menu, focus. The updated window inventory must confirm the result. Previous slots and free window geometry come from the bounded undo history. A changed sibling tree prevents replay of stale splits.
+
+The optional pin travels with the floating snapshot for the current window identity. It does not become a rule for future instances of its app. The owned backend requests an Accessibility raise after focus changes and checks the visible workspace, native Space, lock state, owner and current focus before dispatch. Same-app switches are excluded to avoid redirecting keyboard input. There is no global window-level override or continuous timer. Parked windows defer geometry changes until their workspace is visible.
