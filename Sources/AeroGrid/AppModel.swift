@@ -307,7 +307,10 @@ final class AppModel: ObservableObject {
                     self.showRemovalNotice(action: action.name, change: state.dynamicMap?.undo.last)
                 }
                 if self.state != state { self.state = state }
-                if self.desktop != observed { self.desktop = observed }
+                if self.desktop != observed {
+                    self.previewPreferences.cache.retain(Set((observed?.windows ?? []).map(\.identity)))
+                    self.desktop = observed
+                }
                 if self.navigationHints != hints { self.navigationHints = hints }
                 if let selection = self.gestureSelection, let map = state.dynamicMap, let observed,
                    (try? selection.validate(map:map,configuration:self.configuration,desktop:observed)) == nil {
@@ -415,7 +418,10 @@ final class AppModel: ObservableObject {
                 DispatchQueue.main.async { self.managementNeedsSync = false }
             } catch {
                 DispatchQueue.main.async {
-                    if self.backendReady { self.backendReady = false }
+                    if self.backendReady {
+                        self.backendReady = false
+                        self.previewPreferences.cache.clear()
+                    }
                     self.managementNeedsSync = true
                 }
                 throw error
@@ -497,6 +503,7 @@ final class AppModel: ObservableObject {
             // Like a topology change: no gesture, drag or organizer survives into a locked or dark session.
             input.reset(); handleContact(.cancelled); deferredContacts.removeAll()
             endDrag(); closeOverview?(true)
+            MainActor.assumeIsolated { previewPreferences.cache.clear() }
         }
         return reopened
     }
@@ -510,6 +517,7 @@ final class AppModel: ObservableObject {
     }
     func setPaused(_ value:Bool) {
         guard value != paused, !pauseChanging else { return }
+        MainActor.assumeIsolated { previewPreferences.cache.clear() }
         pauseChanging = true; testingGestures = false; input.stop(); inputReady = false; deferredContacts.removeAll(); closeOverview?(false); endDrag()
         perform(value ? "pause" : "resume", control:true,completion:{ [weak self] error in
             guard let self else { return }
@@ -778,8 +786,21 @@ final class AppModel: ObservableObject {
         organizationError = reason
         if !overviewVisible { showHUD(reason) }
     }
-    func activatePin(_ window: WindowInfo) {
-        perform("activatePin", window: window.identity) { try $0.activatePinnedWindow(window) }
+    func activatePin(_ window: WindowInfo, current: LockedFlag, completion: @escaping (Bool) -> Void) {
+        guard sessionReady, !overviewVisible, gestureSelection == nil, backendReady else { completion(false); return }
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.4
+        perform("activatePin", window: window.identity, feedback: false, completion: { [weak self] error in
+            guard let self else { completion(false); return }
+            completion(error == nil && current.value && self.sessionReady && !self.paused && !self.pauseChanging &&
+                       !self.overviewVisible && self.gestureSelection == nil)
+        }) { engine in
+            // A hover delayed behind a workspace operation must not steal focus later.
+            guard current.value, self.reconciliationOpen.value, ProcessInfo.processInfo.systemUptime < deadline else {
+                current.value = false
+                return
+            }
+            try engine.activatePinnedWindow(window)
+        }
     }
     func readActiveWindow(_ completion: @escaping (WindowInfo?) -> Void) {
         queue.async {

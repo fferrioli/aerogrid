@@ -242,6 +242,7 @@ import GridCore
             if self.overview == nil {
                 let panel = OrganizerPanel(contentRect: NSRect(x: 0, y: 0, width: 760, height: 490), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
                 panel.organizer = model
+                panel.acceptsMouseMovedEvents = true
                 panel.title = "AeroGrid · Tus espacios"; panel.level = .floating
                 panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true
                 panel.onCancel = { [weak self] in self?.closeOverview(restoreFocus:true) }

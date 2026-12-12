@@ -33,26 +33,15 @@ struct OverviewView: View {
     }
     private var choosing: Bool { movingSpace != nil || movingWindow != nil || mergingSpace != nil }
     private var header: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Image(systemName: "square.grid.3x3.fill").foregroundStyle(.tint).font(.title3)
+                .toolbarTip("Mapa de espacios de AeroGrid", alignment: .topLeading).accessibilityHidden(true)
             Text("Tus espacios").font(.headline).lineLimit(1).fixedSize()
-            if (model.desktop?.displays.count ?? 0) > 1 {
-                Divider().frame(height: 16)
-                Menu {
-                    ForEach(model.desktop?.displays ?? [], id: \.id) { display in
-                        Button(display.builtin ? "MacBook" : display.name) { displayID = display.id }
-                    }
-                    Divider()
-                    Button("Todas las pantallas") { displayID = "all" }
-                } label: {
-                    Text(displayID == "all" ? "Todas las pantallas" : displays.first.map { $0.builtin ? "MacBook" : $0.name } ?? "Pantalla")
-                        .lineLimit(1).truncationMode(.middle)
-                }.menuStyle(.borderlessButton).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 190, alignment: .leading)
-            }
             Spacer(minLength: 0)
             PreviewControls(preferences: model.previewPreferences, session: previews) { previewRevision += 1 }
             Button { model.beginSearch() } label: { Label("Buscar", systemImage: "magnifyingglass").frame(width: 24, height: 26) }
-                .help("Buscar apps, ventanas y espacios (⌘F)").keyboardShortcut("f", modifiers: .command).disabled(choosing)
+                .keyboardShortcut("f", modifiers: .command).disabled(choosing)
+                .toolbarTip("Buscar ventanas y espacios  ⌘F")
             Menu {
                 ForEach(model.setups, id: \.id) { setup in
                     Menu(setup.name) {
@@ -64,18 +53,20 @@ struct OverviewView: View {
                 if !model.setups.isEmpty { Divider() }
                 Button("Guardar setup actual…") { savingSetup = true; setupName = "" }
             } label: { Image(systemName:"rectangle.stack").frame(width:28,height:26).contentShape(Rectangle()) }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Setups: guardá esta organización con un nombre y volvé a ella cuando quieras")
-                .disabled(choosing).accessibilityLabel("Setups")
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .disabled(choosing).accessibilityLabel("Setups").toolbarTip("Guardar o aplicar un setup")
             Button { model.restorePlaces() } label: { Image(systemName:"square.grid.2x2").frame(width:28,height:26).contentShape(Rectangle()) }
-                .disabled(choosing || model.state.dynamicMap?.placeTemplates?.isEmpty != false).accessibilityLabel("Restaurar lugares").help("Restaurar lugares: devuelve cada app a su espacio guardado")
+                .disabled(choosing || model.state.dynamicMap?.placeTemplates?.isEmpty != false).accessibilityLabel("Restaurar lugares")
+                .toolbarTip(model.state.dynamicMap?.placeTemplates?.isEmpty != false ? "Restaurar lugares · No hay lugares guardados" : "Devolver cada app a su lugar guardado")
             Button { model.undoOrganization() } label: { Label("Deshacer", systemImage: "arrow.uturn.backward").frame(width: 24, height: 26).contentShape(Rectangle()) }
                 .disabled(choosing || model.state.dynamicMap?.undo.isEmpty != false)
-                .keyboardShortcut("z", modifiers: .command).help("Deshacer organización")
+                .keyboardShortcut("z", modifiers: .command)
+                .toolbarTip(model.state.dynamicMap?.undo.isEmpty != false ? "No hay cambios para deshacer" : "Deshacer organización  ⌘Z")
             if model.showSettings != nil {
                 Button { model.showSettings?() } label: { Label("Ajustes", systemImage: "gearshape").frame(width: 24, height: 26).contentShape(Rectangle()) }
-                    .help("Ajustes de AeroGrid").keyboardShortcut(",", modifiers: .command)
+                    .keyboardShortcut(",", modifiers: .command).toolbarTip("Ajustes de AeroGrid  ⌘,")
             }
-            Button { model.closeOverview?(true) } label: { Label("Cerrar", systemImage: "xmark").frame(width: 24, height: 26).contentShape(Rectangle()) }.help("Cerrar")
+            Button { model.closeOverview?(true) } label: { Label("Cerrar", systemImage: "xmark").frame(width: 24, height: 26).contentShape(Rectangle()) }.toolbarTip("Cerrar el mapa  Esc")
         }.labelStyle(.iconOnly).buttonStyle(.borderless).controlSize(.regular).frame(height: 32)
     }
 
@@ -136,7 +127,7 @@ struct OverviewView: View {
 
     private var board: some View {
         VStack(spacing: 6) {
-            header
+            header.zIndex(2)
             .alert("Nombre del espacio", isPresented: Binding(get: { renamingSpace != nil }, set: { if !$0 { renamingSpace = nil } })) {
                 TextField("Nombre", text: $spaceName)
                 Button("Guardar") {
@@ -154,6 +145,7 @@ struct OverviewView: View {
                 Button("Renombrar") { let name = setupName.trimmingCharacters(in: .whitespaces); if let id = renamingSetup, !name.isEmpty { model.renameSetup(id: id, name: name) } }
                 Button("Cancelar", role: .cancel) {}
             }
+            DisplaySwitcher(model: model, selection: $displayID)
             if !model.missingBundleIDs.isEmpty {
                 HStack(spacing:8) {
                     Image(systemName:"app.dashed").foregroundStyle(.secondary)
@@ -191,12 +183,8 @@ struct OverviewView: View {
                                         })
                                 }
                             }
-                        }.frame(minWidth: 374, alignment: .center)
+                        }.frame(minWidth: MapPresentation.minimumWidth - 28, alignment: .center)
                     }.scrollIndicators(.automatic)
-                        .onChange(of: displayID, initial: true) {
-                            model.keyboardSelection = nil
-                            model.organizerDisplayID = displayID == "all" ? nil : displayID
-                        }
                         .onChange(of: scrollTarget, initial: true) {
                             if let id = scrollTarget { proxy.scrollTo(id, anchor: .center) }
                         }
@@ -204,15 +192,21 @@ struct OverviewView: View {
             }
             Divider()
             footer
-        }.padding(.horizontal, 14).padding(.vertical, 10).frame(minWidth: 402, minHeight: 180)
+        }.padding(.horizontal, 14).padding(.vertical, 10).frame(minWidth: MapPresentation.minimumWidth, minHeight: 180)
             .background(MapGlass())
+            .onChange(of: displayID, initial: true) {
+                model.keyboardSelection = nil
+                model.organizerDisplayID = displayID == "all" ? nil : displayID
+            }
             .onAppear {
                 if displays.isEmpty { displayID = model.targetDisplay() ?? model.desktop?.displays.first?.id ?? "" }
             }
             .onChange(of:model.desktop?.topology) {
                 cancelSelection()
                 let available = model.desktop?.displays ?? []
-                displayID = available.first { $0.id == model.targetDisplay() }?.id ?? available.first?.id ?? ""
+                if !(displayID == "all" && available.count > 1) && !available.contains(where: { $0.id == displayID }) {
+                    displayID = available.first { $0.id == model.targetDisplay() }?.id ?? available.first?.id ?? ""
+                }
             }
             .onChange(of:isEditing) { model.editingOrganization = isEditing; model.keyboardSelection = nil }
             .onChange(of: model.displayBoards) {

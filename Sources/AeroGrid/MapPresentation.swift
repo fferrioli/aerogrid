@@ -3,6 +3,8 @@ import GridCore
 
 /// Large, fixed-size mini screens; the viewport scrolls instead of shrinking their contents.
 enum MapPresentation {
+    static let minimumWidth: CGFloat = 476
+    static let switcherHeight: CGFloat = 34
     static let searchWithPreview = CGSize(width: 864, height: 440)
     static let searchSize = CGSize(width: 540, height: 410)
     static let unit = CGSize(width:230,height:152)
@@ -18,7 +20,9 @@ enum MapPresentation {
         let sizes = displays.map { boardSize(spaces:model.boardSpaces($0),editable:editable) }
         let width = sizes.map(\.width).reduce(0,+) + CGFloat(max(0,sizes.count-1))*20
         let height = sizes.map(\.height).max() ?? unit.height
-        return CGSize(width:max(editable ? 402 : 300,width+(editable ? 28 : 20)),height:height+(editable ? 112 : 66)+(displays.count > 1 ? 24 : 0))
+        let switcher = editable && (model.desktop?.displays.count ?? 0) > 1 ? switcherHeight + 6 : 0
+        return CGSize(width: max(editable ? minimumWidth : 300, width + (editable ? 28 : 20)),
+                      height: height + (editable ? 112 : 66) + switcher + (displays.count > 1 ? 24 : 0))
     }
 }
 

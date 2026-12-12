@@ -14,7 +14,7 @@ extension WindowMode {
         switch self {
         case .tiled: "Comparte el espacio con las otras ventanas."
         case .floating: "Movela y ajustá su tamaño libremente."
-        case .pinned: "Muestra una vista en vivo si otra app la tapa. Hacé clic para usar la ventana original."
+        case .pinned: "Si otra app la tapa, mantené el puntero sobre la vista para activar la ventana original."
         }
     }
 }

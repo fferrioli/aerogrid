@@ -189,7 +189,7 @@ struct SettingsView: View {
             }
         }
         Section("Cómo organizar") {
-            guide("pin", "Dejar una ventana flotante", "Con clic derecho en el mapa, elegí Flotante para moverla libremente. Flotante por encima muestra una vista en vivo si otra app la tapa. Requiere Grabación de pantalla. Hacé clic en la vista para usar la ventana original.")
+            guide("pin", "Dejar una ventana flotante", "Con clic derecho en el mapa, elegí Flotante para moverla libremente. Flotante por encima muestra una vista en vivo si otra app la tapa. Requiere Grabación de pantalla. Dejá el puntero encima un instante para activar la ventana y usarla.")
             guide("magnifyingglass", "Buscar una ventana", "Con el mapa abierto, usá ⌘F y escribí el nombre de la app, de la ventana o del espacio. Para darle un nombre a un espacio, elegí Renombrar en su menú.")
             guide("keyboard", "Recorrer el mapa", "Usá las flechas y presioná Return para abrir. Con ⌫ podés eliminar un espacio vacío seleccionado. ⌘Z deshace el último cambio.")
             guide("plus", "Crear un espacio", "Al arrastrar una app al +, el espacio se retira cuando movés la última ventana. Para conservarlo, usá el menú de la tarjeta o crealo con un clic en +.")
