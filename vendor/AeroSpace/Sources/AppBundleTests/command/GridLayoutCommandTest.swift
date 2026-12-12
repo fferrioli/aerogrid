@@ -123,6 +123,22 @@ private final class GridStatusTestWindow: Window {
         display.current = 2
         XCTAssertTrue(gridHasInterveningSpace(display, destination: 3))
     }
+    func testDirectFocusRequiresExactWindowAndIndependentDisplayEvidence() {
+        let display = GridNativeDisplay(id: "external", current: 8, spaces: [(3, 0), (6, 4), (8, 4)])
+        func canFocus(_ destination: UInt64, _ spaces: [UInt64], nativeCount: Int = 2) -> Bool {
+            gridCanFocusTarget(display, destination: destination, windowSpaces: spaces,
+                               monitorCount: 2, nativeDisplayCount: nativeCount)
+        }
+        XCTAssertTrue(canFocus(3, [3]))
+        XCTAssertTrue(canFocus(6, [6]))
+        XCTAssertFalse(canFocus(8, [8]))
+        XCTAssertFalse(canFocus(3, [31]))
+        XCTAssertFalse(canFocus(3, [3, 31]))
+        XCTAssertFalse(canFocus(3, []))
+        XCTAssertFalse(canFocus(3, [3], nativeCount: 1))
+        XCTAssertFalse(canFocus(31, [31]))
+    }
+
     func testNormalAndNativeTargetsInSharedWorkspaceAreIndependent() async throws {
         let ws = Workspace.get(byName: name)
         let full = TestWindow.new(id: 1, parent: ws.rootTilingContainer)

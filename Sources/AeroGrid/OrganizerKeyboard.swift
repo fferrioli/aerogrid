@@ -23,7 +23,7 @@ extension AppModel {
               event.modifierFlags.intersection([.control, .command, .option, .shift]).isEmpty,
               let desktop, let map = state.dynamicMap else { return false }
         if let current = keyboardSelection,
-           (current.spaces != projectedSpaces || (try? current.validate(map: map, configuration: configuration, desktop: desktop)) == nil) {
+           (current.boards != displayBoards || (try? current.validate(map: map, configuration: configuration, desktop: desktop)) == nil) {
             keyboardSelection = nil
         }
         let arrows: [UInt16: Direction] = [123: .left, 124: .right, 125: .down, 126: .up]

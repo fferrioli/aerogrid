@@ -155,7 +155,7 @@ index c611f75..42e61af 100644
              case .layout:
 diff --git a/Sources/AppBundle/command/impl/GridLayoutCommand.swift b/Sources/AppBundle/command/impl/GridLayoutCommand.swift
 new file mode 100644
-index 0000000..f6b82da
+index 0000000..45631d1
 --- /dev/null
 +++ b/Sources/AppBundle/command/impl/GridLayoutCommand.swift
 @@ -0,0 +1,733 @@
@@ -573,7 +573,7 @@ index 0000000..f6b82da
 +                        window.bind(to: ws.macOsNativeFullscreenWindowsContainer, adaptiveWeight: WEIGHT_DOESNT_MATTER, index: INDEX_BIND_LAST)
 +                    }
 +                    try await gridNativeActivate(ws, selected: window, normal: request.window == nil, targetMonitor: monitor,
-+                                                 preferDirectFullscreenFocus: ownsBackendUI && request.window != nil)
++                                                 preferDirectFocus: ownsBackendUI)
 +                    if let window {
 +                        guard window.focusWindow() else { return .fail(io.err("Window could not be focused")) }
 +                        window.nativeFocus()
@@ -894,10 +894,10 @@ index 0000000..f6b82da
 +}
 diff --git a/Sources/AppBundle/command/impl/GridNativeSpaces.swift b/Sources/AppBundle/command/impl/GridNativeSpaces.swift
 new file mode 100644
-index 0000000..305918e
+index 0000000..ced0a21
 --- /dev/null
 +++ b/Sources/AppBundle/command/impl/GridNativeSpaces.swift
-@@ -0,0 +1,267 @@
+@@ -0,0 +1,279 @@
 +import AppKit
 +import Common
 +import PrivateApi
@@ -1056,7 +1056,7 @@ index 0000000..305918e
 +}
 +
 +@MainActor func gridNativeActivate(_ workspace: Workspace, selected: Window? = nil, normal: Bool = false,
-+                                   targetMonitor: MonitorInfo? = nil, preferDirectFullscreenFocus: Bool = false) async throws {
++                                   targetMonitor: MonitorInfo? = nil, preferDirectFocus: Bool = false) async throws {
 +    if isUnitTest { return }
 +    guard let displays = nativeDisplays(), !displays.isEmpty else { throw NSError(domain: "Native Spaces API unavailable", code: 1) }
 +    let monitor = targetMonitor ?? workspace.workspaceMonitor
@@ -1069,21 +1069,21 @@ index 0000000..305918e
 +    if display.spaces.first(where: { $0.id == display.current })?.type == 0 { gridDesktopSpaces[display.id] = display.current }
 +    let candidate = normal ? nil : (selected ?? gridActivationWindow(workspace))
 +    let fullscreen = candidate.flatMap { w in workspace.macOsNativeFullscreenWindowsContainer.children.contains(w) ? w : nil }
-+    var destination: UInt64?
-+    if let fullscreen {
-+        let spaces = AeroGridCopyWindowSpaces(fullscreen.windowId) as? [NSNumber] ?? []
-+        destination = spaces.map(\.uint64Value).first { id in display.spaces.contains { $0.id == id && $0.type == 4 } }
++    let windowSpaces = (fullscreen ?? selected).flatMap { gridWindowSpaceIDs($0.windowId) } ?? []
++    let destination: UInt64?
++    if fullscreen != nil {
++        destination = windowSpaces.first { id in display.spaces.contains { $0.id == id && $0.type == 4 } }
 +    } else {
 +        // An explicit normal target may live on a different desktop from the last cached one.
-+        let spaces = selected.map { AeroGridCopyWindowSpaces($0.windowId) as? [NSNumber] ?? [] } ?? []
-+        destination = spaces.map(\.uint64Value).first { id in display.spaces.contains { $0.id == id && $0.type == 0 } }
++        destination = windowSpaces.first { id in display.spaces.contains { $0.id == id && $0.type == 0 } }
 +            ?? gridDesktopSpaces[display.id].flatMap { id in display.spaces.contains { $0.id == id && $0.type == 0 } ? id : nil }
 +            ?? display.spaces.first(where: { $0.type == 0 })?.id
 +    }
 +    guard let destination else { throw NSError(domain: "Native fullscreen target isn't available on this display", code: 1) }
-+    if preferDirectFullscreenFocus, monitorInfos.count == 1, let fullscreen = fullscreen as? MacWindow,
-+       gridHasInterveningSpace(display, destination: destination),
-+       try await gridTryDirectFullscreenFocus(fullscreen, displayID: display.id, destination: destination) {
++    if preferDirectFocus, let window = selected as? MacWindow,
++       gridCanFocusTarget(display, destination: destination, windowSpaces: windowSpaces,
++                          monitorCount: monitorInfos.count, nativeDisplayCount: displays.count),
++       try await gridTryDirectFocus(window, displayID: display.id, destination: destination) {
 +        return
 +    }
 +    try await gridNativeSwitch(display: display, destination: destination, monitor: monitor)
@@ -1095,7 +1095,19 @@ index 0000000..305918e
 +    return abs(end - start) > 1
 +}
 +
-+@MainActor private func gridTryDirectFullscreenFocus(_ window: MacWindow, displayID: String, destination: UInt64) async throws -> Bool {
++/// An explicit target can bypass intermediate Spaces, including the return to a
++/// normal window. Never raise a parked window belonging to a different monitor.
++func gridCanFocusTarget(_ display: GridNativeDisplay, destination: UInt64, windowSpaces: [UInt64],
++                        monitorCount: Int, nativeDisplayCount: Int) -> Bool {
++    guard monitorCount == nativeDisplayCount, display.current != destination,
++          windowSpaces == [destination],
++          let source = display.spaces.first(where: { $0.id == display.current }),
++          let target = display.spaces.first(where: { $0.id == destination }) else { return false }
++    if target.type == 0 { return source.type == 4 }
++    return target.type == 4 && (monitorCount > 1 || gridHasInterveningSpace(display, destination: destination))
++}
++
++@MainActor private func gridTryDirectFocus(_ window: MacWindow, displayID: String, destination: UInt64) async throws -> Bool {
 +    // Activation can select another window of the same app or leave the current Space unchanged.
 +    let focusJob = window.macAppUnsafe.nativeFocus(window.windowId)
 +    defer { focusJob?.cancel() }
@@ -2404,10 +2416,10 @@ index 0000000..68df680
 +}
 diff --git a/Sources/AppBundleTests/command/GridLayoutCommandTest.swift b/Sources/AppBundleTests/command/GridLayoutCommandTest.swift
 new file mode 100644
-index 0000000..a5b3cf9
+index 0000000..1cb1709
 --- /dev/null
 +++ b/Sources/AppBundleTests/command/GridLayoutCommandTest.swift
-@@ -0,0 +1,955 @@
+@@ -0,0 +1,971 @@
 +@testable import AppBundle
 +import Common
 +import CoreGraphics
@@ -2533,6 +2545,22 @@ index 0000000..a5b3cf9
 +        display.current = 2
 +        XCTAssertTrue(gridHasInterveningSpace(display, destination: 3))
 +    }
++    func testDirectFocusRequiresExactWindowAndIndependentDisplayEvidence() {
++        let display = GridNativeDisplay(id: "external", current: 8, spaces: [(3, 0), (6, 4), (8, 4)])
++        func canFocus(_ destination: UInt64, _ spaces: [UInt64], nativeCount: Int = 2) -> Bool {
++            gridCanFocusTarget(display, destination: destination, windowSpaces: spaces,
++                               monitorCount: 2, nativeDisplayCount: nativeCount)
++        }
++        XCTAssertTrue(canFocus(3, [3]))
++        XCTAssertTrue(canFocus(6, [6]))
++        XCTAssertFalse(canFocus(8, [8]))
++        XCTAssertFalse(canFocus(3, [31]))
++        XCTAssertFalse(canFocus(3, [3, 31]))
++        XCTAssertFalse(canFocus(3, []))
++        XCTAssertFalse(canFocus(3, [3], nativeCount: 1))
++        XCTAssertFalse(canFocus(31, [31]))
++    }
++
 +    func testNormalAndNativeTargetsInSharedWorkspaceAreIndependent() async throws {
 +        let ws = Workspace.get(byName: name)
 +        let full = TestWindow.new(id: 1, parent: ws.rootTilingContainer)

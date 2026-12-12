@@ -26,6 +26,11 @@ struct OverviewView: View {
         let all = model.desktop?.displays ?? []
         return displayID == "all" ? all : all.filter { $0.id == displayID }
     }
+    private var scrollTarget: String? {
+        if let selected = model.keyboardSpaceID { return selected }
+        guard displays.count == 1, let display = displays.first else { return nil }
+        return model.currentSpace(on: display)?.id
+    }
     private var choosing: Bool { movingSpace != nil || movingWindow != nil || mergingSpace != nil }
     private var header: some View {
         HStack(spacing: 10) {
@@ -188,15 +193,12 @@ struct OverviewView: View {
                             }
                         }.frame(minWidth: 374, alignment: .center)
                     }.scrollIndicators(.automatic)
-                        .onChange(of: model.keyboardSpaceID) {
-                            if let id = model.keyboardSpaceID { proxy.scrollTo(id, anchor: .center) }
-                        }
                         .onChange(of: displayID, initial: true) {
                             model.keyboardSelection = nil
                             model.organizerDisplayID = displayID == "all" ? nil : displayID
-                            if displays.count == 1, let display = displays.first, let current = model.currentSpace(on: display) {
-                                proxy.scrollTo(current.id, anchor: .center)
-                            }
+                        }
+                        .onChange(of: scrollTarget, initial: true) {
+                            if let id = scrollTarget { proxy.scrollTo(id, anchor: .center) }
                         }
                 }
             }
@@ -213,7 +215,7 @@ struct OverviewView: View {
                 displayID = available.first { $0.id == model.targetDisplay() }?.id ?? available.first?.id ?? ""
             }
             .onChange(of:isEditing) { model.editingOrganization = isEditing; model.keyboardSelection = nil }
-            .onChange(of: model.projectedSpaces) {
+            .onChange(of: model.displayBoards) {
                 model.keyboardSelection = nil
                 if let detail, !model.spaces.contains(where: { $0.id == detail.id && !$0.isDormant && $0.nativeWindow == nil }) {
                     self.detail = nil
@@ -318,22 +320,20 @@ struct SpatialBoardView: View {
     @State private var windowVacancy: GridPoint?
     @State private var hoveredVacancy: GridPoint?
     private var spaces: [Space] { model.boardSpaces(display) }
-    private var outline:BoardOutline { BoardOutline(spaces:spaces) }
-    private var minRow:Int { outline.minRow }
-    private var minColumn:Int { outline.minColumn }
-    private var rail:CGFloat { editable ? MapPresentation.creationRail : 0 }
-    private var canvasSize:CGSize { MapPresentation.boardSize(spaces:spaces,editable:editable) }
     var body: some View {
+        let spaces = self.spaces
+        let canvas = BoardCanvas(spaces: spaces, editable: editable, reserved: model.displayBoards?.reservedRects(on: display) ?? [])
         ZStack(alignment:.topLeading) {
+            Color.clear.frame(width: canvas.size.width, height: canvas.size.height)
             let neighbors = model.boardSelection(on: display)?.neighbors(on: display.id) ?? [:]
             if editable && allowVacancies {
-                ForEach(outline.vacancies,id: \.self) { point in
+                ForEach(canvas.vacancies,id: \.self) { point in
                     Button { vacancy?(point.row,point.column) } label: {
                         let active = hoveredVacancy == point || windowVacancy == point
                         Image(systemName: active ? "plus.circle.fill" : "plus.circle")
                             .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(active ? Color.accentColor : Color.secondary.opacity(0.75))
-                            .frame(width:vacancyFrame(point).width,height:vacancyFrame(point).height).contentShape(Rectangle())
+                            .frame(width:canvas.vacancyFrame(point).width,height:canvas.vacancyFrame(point).height).contentShape(Rectangle())
                     }
                         .onHover { inside in
                             if inside { hoveredVacancy = point } else if hoveredVacancy == point { hoveredVacancy = nil }
@@ -347,19 +347,24 @@ struct SpatialBoardView: View {
                             })
                         }
                         .background(windowVacancy == point ? Color.accentColor.opacity(0.25) : .clear,in:RoundedRectangle(cornerRadius:5))
-                        .offset(x:vacancyFrame(point).minX,y:vacancyFrame(point).minY)
+                        .offset(x:canvas.vacancyFrame(point).minX,y:canvas.vacancyFrame(point).minY)
                 }
             }
             ForEach(spaces) { space in
+                let bounds = canvas.frame(space.rect)
+                // Give the scroll reader the card’s actual layout position. A visual
+                // offset alone leaves every scroll target at the canvas origin.
                 card(space, neighbors: neighbors)
-                    .frame(width:CGFloat(space.rect.width)*unit.width-10,height:CGFloat(space.rect.height)*unit.height-10)
-                    .offset(x:rail+CGFloat(space.column-minColumn)*unit.width,y:rail+CGFloat(space.row-minRow)*unit.height)
+                    .frame(width: bounds.width, height: bounds.height)
+                    .alignmentGuide(.leading) { _ in -bounds.minX }
+                    .alignmentGuide(.top) { _ in -bounds.minY }
                     .id(space.id)
             }
             if editable {
                 SpaceMoveSurface(model:model,headers:spaces.map { space in
-                    (space.id,CGRect(x:frame(space.rect).minX+8,y:frame(space.rect).minY+8,width:frame(space.rect).width-50,height:MapPresentation.headerHeight))
-                },open:{ id in if let space = spaces.first(where: { $0.id == id }) { open?(space, nil) } },move:handleSpaceMove)
+                    let bounds = canvas.frame(space.rect)
+                    return (space.id, CGRect(x: bounds.minX + 8, y: bounds.minY + 8, width: bounds.width - 50, height: MapPresentation.headerHeight))
+                },open:{ id in if let space = spaces.first(where: { $0.id == id }) { open?(space, nil) } },move: { handleSpaceMove($0, ended: $1, canvas: canvas) })
             }
             if let target = spaceDrop, let edge = target.edge, let sourceID = model.draggedSpace,
                let plan = try? SpaceInsertion.plan(spaces:insertionMembers(sourceID),sourceID:sourceID,targetID:target.id,edge:edge,
@@ -374,26 +379,27 @@ struct SpatialBoardView: View {
                                 }.padding(8).background(.regularMaterial,in:MapPresentation.card)
                             }
                             MapPresentation.card.strokeBorder(Color.accentColor.opacity(0.7),style:StrokeStyle(lineWidth:2,dash:[5,4]))
-                        }.frame(width:frame(rect).width,height:frame(rect).height)
-                            .offset(x:frame(rect).minX,y:frame(rect).minY).allowsHitTesting(false)
+                        }.frame(width:canvas.frame(rect).width,height:canvas.frame(rect).height)
+                            .offset(x:canvas.frame(rect).minX,y:canvas.frame(rect).minY).allowsHitTesting(false)
                     }
                 }
             }
             if let resize {
                 let valid = fits(resize.rect,except:resize.id)
+                let bounds = canvas.frame(resize.rect)
                 MapPresentation.card.fill(valid ? Color.accentColor.opacity(0.16) : Color.red.opacity(0.16))
                     .overlay(MapPresentation.card.strokeBorder(valid ? Color.accentColor : .red,lineWidth:2))
                     .overlay(Text(valid ? "Soltá para aplicar" : "No cabe acá").font(.caption).padding(6).background(.regularMaterial,in:Capsule()))
-                    .frame(width:CGFloat(resize.rect.width)*unit.width-10,height:CGFloat(resize.rect.height)*unit.height-10)
-                    .offset(x:rail+CGFloat(resize.rect.column-minColumn)*unit.width,y:rail+CGFloat(resize.rect.row-minRow)*unit.height).allowsHitTesting(false)
+                    .frame(width: bounds.width, height: bounds.height)
+                    .offset(x: bounds.minX, y: bounds.minY).allowsHitTesting(false)
             }
-        }.frame(width:canvasSize.width,height:canvasSize.height,alignment:.topLeading)
+        }.frame(width:canvas.size.width,height:canvas.size.height,alignment:.topLeading)
             .onChange(of:model.organizingDrag) { if !model.organizingDrag { resize = nil; spaceDrop = nil; windowVacancy = nil } }
     }
-    private func handleSpaceMove(_ point:CGPoint?, ended:Bool) {
+    private func handleSpaceMove(_ point:CGPoint?, ended:Bool, canvas: BoardCanvas) {
         guard let point, let sourceID = model.draggedSpace else { spaceDrop = nil; return }
-        if let target = spaces.first(where: { $0.id != sourceID && frame($0.rect).insetBy(dx:-5,dy:-5).contains(point) }) {
-            let bounds = frame(target.rect)
+        if let target = spaces.first(where: { $0.id != sourceID && canvas.frame($0.rect).insetBy(dx:-5,dy:-5).contains(point) }) {
+            let bounds = canvas.frame(target.rect)
             let local = CGPoint(x:point.x-bounds.minX,y:point.y-bounds.minY)
             let destination = SpaceDropTarget(id:target.id,point:local,size:bounds.size)
             spaceDrop = destination
@@ -404,16 +410,12 @@ struct SpatialBoardView: View {
             }
         } else {
             spaceDrop = nil
-            if ended, let vacancy = outline.vacancies.first(where: { vacancyFrame($0).contains(point) }),
+            if ended, let vacancy = canvas.vacancies.first(where: { canvas.vacancyFrame($0).contains(point) }),
                let source = model.projectedSpaces.first(where: { $0.id == sourceID }) {
                 var rect = source.rect; rect.row = vacancy.row; rect.column = vacancy.column
                 model.setSpaceRect(sourceID,rect,displayID:display.id)
             }
         }
-    }
-    private func frame(_ rect:SpaceRect) -> CGRect {
-        CGRect(x:rail+CGFloat(rect.column-minColumn)*unit.width,y:rail+CGFloat(rect.row-minRow)*unit.height,
-               width:CGFloat(rect.width)*unit.width-10,height:CGFloat(rect.height)*unit.height-10)
     }
     private func insertionMembers(_ sourceID:String) -> [Space] {
         guard !spaces.contains(where: { $0.id == sourceID }), let source = model.projectedSpaces.first(where: { $0.id == sourceID }) else { return spaces }
@@ -423,18 +425,8 @@ struct SpatialBoardView: View {
         model.desktop?.displays.count == 1 || spaces.contains(where: { $0.id == sourceID })
     }
     private func fits(_ rect: SpaceRect,except id: String) -> Bool {
-        (1...64).contains(rect.width) && (1...64).contains(rect.height) && !spaces.contains { $0.id != id && $0.rect.overlaps(rect) }
-    }
-    private func vacancyFrame(_ point:GridPoint) -> CGRect {
-        let gridWidth = canvasSize.width-rail*2, gridHeight = canvasSize.height-rail*2
-        var x = rail+CGFloat(point.column-minColumn)*unit.width
-        var y = rail+CGFloat(point.row-minRow)*unit.height
-        var width = unit.width-10, height = unit.height-10
-        if point.column < outline.minColumn { x = 0; width = rail-3 }
-        if point.column >= outline.maxColumn { x = rail+gridWidth+3; width = rail-3 }
-        if point.row < outline.minRow { y = 0; height = rail-3 }
-        if point.row >= outline.maxRow { y = rail+gridHeight+3; height = rail-3 }
-        return CGRect(x:x,y:y,width:width,height:height)
+        rect.isValid && !spaces.contains { $0.id != id && $0.rect.overlaps(rect) }
+            && model.displayBoards?.reservedRects(on: display).contains(where: { $0.overlaps(rect) }) != true
     }
     private func card(_ space: Space, neighbors: [Direction: String]) -> some View {
         let current = selectedID ?? model.currentSpace(on:display)?.id

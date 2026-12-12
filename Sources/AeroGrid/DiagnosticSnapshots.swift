@@ -129,6 +129,7 @@ enum DiagnosticRow: Encodable, Equatable {
         var board: String
         var grid: String?
         var preferredDisplay: String?
+        var pickerDisplays: [String]?
         var displayRole: String
         var rect: SpaceRect
         var projectedRect: SpaceRect?
@@ -240,7 +241,9 @@ extension DiagnosticSnapshot {
         add("summary", "map", .map(.init(initialized: map.initialized == true, folded: map.folded,
             pendingOrganization: map.pending != nil, combinedProjection: combined)))
         let gridByCell = Dictionary(configuration.grids.flatMap { grid in grid.cells.map { ($0.id, grid.id) } }, uniquingKeysWith: { _, last in last })
-        let projected = combined == true ? Dictionary(map.projectedSpaces(combined: true).map { ($0.id, $0.rect) }, uniquingKeysWith: { _, last in last }) : [:]
+        let boards = desktop.map { DisplayBoards(map: map, configuration: configuration, desktop: $0) }
+        let projected = Dictionary((boards?.spaces ?? []).map { ($0.id, $0.rect) }, uniquingKeysWith: { _, last in last })
+        let displays = (desktop?.displays ?? []).map { ($0, aliases.id("display", $0.id)) }
         let fullscreenHomes = Dictionary(map.fullscreens.map { ($0.spaceID, $0.homeID) }, uniquingKeysWith: { _, last in last })
         for space in map.spaces {
             let kind: String
@@ -249,10 +252,15 @@ extension DiagnosticSnapshot {
             else if space.isDormant { kind = "reserved" }
             else if space.userCreated { kind = "userCreated" }
             else { kind = "normal" }
+            let pickerDisplays = boards.map { boards in
+                displays.compactMap { boards.contains(space.id, on: $0.0) ? $0.1 : nil }.sorted()
+            }
+            let frame = projected[space.id]
             add("cells", aliases.id("cell", space.id), .cell(.init(workspace: aliases.id("workspace", space.workspace),
                 board: aliases.id("board", space.board), grid: gridByCell[space.id].map { aliases.id("grid", $0) },
                 preferredDisplay: space.preferredDisplay.map { aliases.id("display", $0) },
-                displayRole: role(space.preferredRole, aliases: aliases), rect: space.rect, projectedRect: projected[space.id], kind: kind,
+                pickerDisplays: pickerDisplays, displayRole: role(space.preferredRole, aliases: aliases), rect: space.rect,
+                projectedRect: combined == true || frame != space.rect ? frame : nil, kind: kind,
                 source: space.sourceID.map { aliases.id("cell", $0) }, fullscreenWindow: space.nativeWindow.map(aliases.window),
                 fullscreenHome: fullscreenHomes[space.id].map { aliases.id("cell", $0) })))
         }
