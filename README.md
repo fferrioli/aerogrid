@@ -30,11 +30,13 @@ AeroGrid is a native macOS menu bar app built around a bundled, modified [AeroSp
 |---|---|
 | 🧭 **Navigate in every direction** | Swipe left, right, up, or down. Hold contact to explore the map, then lift to open your selection. |
 | 🪄 **Organize visually** | Open a floating overview with a menu bar click or a brief hover at the top center of the screen. Drag app cards between spaces. |
-| 🧩 **See the arrangement** | Each space shows app icons in their actual split or stacked layout. Titles reflect the apps inside. |
+| 🧩 **See the arrangement** | See app icons or optional window snapshots in the actual split or stacked layout. Enlarge the selected window in search. |
 | 📦 **Move whole setups** | Drag a space by its header to move or reorder it while keeping its apps and arrangement together. Undo organization changes. |
 | 🖥️ **Work across displays** | Navigate only the display under your pointer or move all displays together. Each connected display has its own board. |
 | 🔌 **Unplug without losing your place** | Parallel app groups become neighboring spaces on the laptop. Existing stacks stay together. Reconnect to restore unchanged groups. |
 | 🔲 **Organize fullscreen apps** | An app entering native fullscreen gets a neighboring destination when it was sharing a space. Drag its card to an empty space or **+** on the same display without moving other apps. |
+| 🔁 **Your setup comes back after a restart** | Each space remembers which apps go there and how they were arranged. For a few minutes after you log in, reopened apps return to their spaces automatically; later, **Restaurar lugares** in the organizer or the menu does it on demand, as one undoable step. Apps placed by your own `on-window-detected` rules are left alone. |
+| 🗂️ **Named setups** | Save the current organization with a name from the organizer, then apply it from the organizer or the menu bar. Applying moves open apps to their saved spaces in one undoable step, leaves everything else where it is, and offers to open missing apps. |
 | 🔄 **Update from the menu** | Get an update indicator, prepare the update in the background, and install with one click. |
 
 ## 🧑‍💻 A typical workflow
@@ -48,7 +50,11 @@ The map grows from the spaces you use. Intentional gaps preserve your columns; n
 
 ## 🖐️ Gestures
 
-These are the default bindings. Settings lets you change finger counts, directions, modifiers, scope, and display targeting.
+Open **Ajustes → Gestos** to choose a finger count and modifier combination. Each row shows the physical swipe and its action, including reversed directions. Click a row to change its action or scope, edit the combination, or remove it. **Nuevo gesto** suggests an unused combination.
+
+**Probar gestos** tries your draft without moving AeroGrid spaces or windows. The header shows the recognized motion and target. Leave the page or click **Finalizar prueba** to resume the saved gestures. Use **Guardar** (⌘S) to apply a draft or **Revertir** to discard it. **Restablecer gestos** resets just the gesture controls in the draft.
+
+The default bindings are listed below. Choose the active display under **Ajustes → Espacios**. **Guía rápida** lists map shortcuts and window controls.
 
 | Gesture | Result |
 |---|---|
@@ -103,11 +109,38 @@ In **System Settings → Privacy & Security → Accessibility**, enable both:
 - **AeroGrid** — gestures and the interface.
 - **AeroGrid Backend** — window management.
 
-If an entry is missing, add its app from `~/Applications` with **+**. Then click **Recover / Recuperar** in AeroGrid.
+If an entry is missing, add its app from `~/Applications` with **+**. Then click **Recuperar** in AeroGrid.
 
 AeroGrid uses one menu bar icon. Click it to organize; right-click for settings, recovery, pause/resume, and quit. Pause stops both gesture input and window management. Start at login is optional in settings.
 
 Local builds use ad-hoc signing and do not require a paid Apple Developer membership. Ad-hoc signatures change with every build, so each reinstall or update asks for Accessibility again. To keep the approval across builds, run `python3 scripts/setup-signing.py` once: it creates a self-signed **AeroGrid Local Code Signing** identity in your login keychain, and the installer then signs both apps with it. Approve Accessibility once more after the first signed install; later installs keep it. It does not mark the certificate as trusted or change Gatekeeper; `python3 scripts/setup-signing.py --remove` deletes it. There is currently no notarized release; managed Macs may restrict locally built apps too. See the [Spanish installation guide](BUILD-ON-ANOTHER-MAC.md) for a step-by-step walkthrough.
+
+### Using the interface
+
+Click the menu bar icon to keep **Tus espacios** open until you choose a space, click outside or press Escape. A hover preview closes when the pointer leaves. Right-click or Control-click the icon for **Ajustes…**, pause, recovery, Undo, and updates. Right-click an app tile to move a window or a header to organize a whole space.
+
+With multiple displays, click a screen name in **Tus espacios** or press ⌘1 through ⌘9 in displayed order. The number next to each screen counts its spaces. Choose **Todas** (⌘0) to drag windows between displays. Hover over a toolbar icon to see what it does.
+
+In **Tus espacios**, a fullscreen window appears on its physical display even if the rest of its workspace is elsewhere. Long gaps collapse to a **+** without moving saved spaces. The arrow keys preview the next card and Return opens it. Click **Eliminar** on an empty card or select it with the arrows and press Delete. ⌘Z undoes the last change.
+
+For optional window images, click the eye in **Tus espacios → Activar vistas previas…** or use **Ajustes → Espacios → Mostrar el contenido de las ventanas**. Allow **AeroGrid** in System Settings → Privacy & Security → Screen & System Audio Recording. Reopen AeroGrid if macOS asks. Only AeroGrid needs this optional permission. Use **Volver a comprobar** after granting access or **Mostrar solo íconos** to turn previews off immediately.
+
+Snapshots load when opening the map or holding a navigation gesture. The map and gesture panel reuse small images in memory for up to 15 seconds from capture. Turn off **Reutilizar miniaturas durante 15 segundos** in **Ajustes → Espacios** to discard them when the panel closes. Enlarged search images are never cached. No audio is captured. Use **Actualizar vistas previas** in the eye menu to refresh them. Search shows a larger snapshot of the selected result.
+
+Right-click a window in the map or in search to choose **En mosaico**, **Flotante** or **Flotante por encima**. The same choices appear under the active app in the menu bar icon’s right-click menu. For overlapping windows use the card’s **Modo de ventana** submenu. A floating window leaves the split and can be moved or resized normally. Rejoining tries to restore its previous slot when the remaining panes are unchanged. Use ⌘Z in the map to undo a mode change.
+
+**Flotante por encima** uses Screen Recording permission independently of map thumbnails. When another active app covers the pinned window, AeroGrid shows a live, silent view in the same position and leaves keyboard focus in the active app. Move the pointer over the view and rest it briefly to bring the original window forward, including keyboard focus. Quick clicks on native buttons, checkboxes and radio buttons can also operate the control directly when AeroGrid can verify it. A quick click on other content may only activate the window. Right-click the view before activation to unpin, or use the window menu in the map at any time. Protected content may be unavailable. The view stays on its own workspace, hides during navigation and does not override windows of the same app. Regular **Flotante** works without screen capture.
+
+Press ⌘F in the organizer to search all displays by app, window title or space name. Use ↑ and ↓ to select a result, Return to open it, or Escape to return to the map. Right-click a normal space header and choose **Renombrar…** to give it a permanent name and keep its place when empty. **Usar nombre automático** switches the title back to the apps inside.
+
+Click **+** to reserve a space, or drop a window on **+** to make a temporary one. Moving the last window out also removes its temporary card when the inventory confirms it is safe. Use **Conservar cuando quede vacío** in the card menu to keep it. Existing cards keep their previous behavior. Closing an app alone never triggers this removal.
+
+- **General** shows service and input readiness, permission guidance and login controls.
+- **Espacios** controls top-edge opening and its delay, display targeting and assignments.
+- **Gestos** lets you test the saved bindings without navigating. Leaving the section or window ends the test. Enable **Saltar espacios vacíos al deslizar** to skip empty cards during swipes. They remain available in the organizer.
+- **Avanzado** handles local diagnostics and configuration files. Review imports before saving with ⌘S.
+
+For repeatable signed builds on a development Mac, see [local verification and installation](CONTRIBUTING.md#repeatable-local-checks).
 
 ## 🔄 Updates without Terminal
 
@@ -136,7 +169,7 @@ AeroGrid is an experimental personal project. Core navigation, visual organizati
 
 Current limits:
 
-- The overview uses app icons and layout drawings. Live screenshot thumbnails are not implemented.
+- Previews are still images. Unavailable, protected or offscreen windows may show an icon or a blank image. The board loads up to 48 windows per panel. Search can preview any selected window individually.
 - Dragging happens inside the overview. Dragging a real desktop window into the camera area is not implemented.
 - Native fullscreen discovery and some gesture handling depend on private macOS APIs. System updates can affect them; a never-visited native fullscreen Space may need to be visited once.
 - Independent native fullscreen navigation requires **Displays have separate Spaces** in macOS.

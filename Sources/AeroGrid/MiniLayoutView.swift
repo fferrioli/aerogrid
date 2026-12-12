@@ -17,14 +17,17 @@ struct MiniLayoutView: View {
                 if let tree = snapshot.tree.retaining(owners, boot: snapshot.boot) {
                     node(tree, size: geometry.size, depth: 0)
                 } else {
-                    Text(windows.isEmpty ? "Arrastrá una app acá" : "Flotantes")
+                    Text(windows.isEmpty ? "Arrastrá una app acá" : "")
                         .font(.caption2).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                ForEach(Array(snapshot.floating.enumerated()), id: \.offset) { _, frame in
-                    if let window = windows.first(where: { $0.id == frame.id && $0.pid == frame.pid }) {
-                        windowTile(window, size: CGSize(width: max(28,geometry.size.width * frame.width), height: max(24,geometry.size.height * frame.height)))
-                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(.secondary, style: StrokeStyle(lineWidth: 1, dash: [3])))
-                            .offset(x: geometry.size.width * min(0.8,max(0,frame.x)), y: geometry.size.height * min(0.8,max(0,frame.y)))
+                ForEach(snapshot.floating, id: \.id) { frame in
+                    if let window = windows.first(where: { $0.id == frame.id && $0.pid == frame.pid && $0.boot == snapshot.boot }) {
+                        let rect = Self.floatingRect(frame, in: geometry.size, single: windows.count == 1)
+                        windowTile(window, size: rect.size)
+                            .background(.regularMaterial, in: MapPresentation.tile)
+                            .overlay(MapPresentation.tile.strokeBorder(window.mode == .pinned ? Color.accentColor : .secondary.opacity(0.6)))
+                            .shadow(color: .black.opacity(0.24), radius: 3, y: 1)
+                            .offset(x: rect.minX, y: rect.minY)
                     }
                 }
                 if let preview {
@@ -35,6 +38,13 @@ struct MiniLayoutView: View {
                 }
             }.clipped()
         }
+    }
+    static func floatingRect(_ item: FloatingLayout, in size: CGSize, single: Bool) -> CGRect {
+        if single { return CGRect(origin: .zero, size: size) }
+        let width = min(size.width, max(48, size.width * item.width))
+        let height = min(size.height, max(38, size.height * item.height))
+        return CGRect(x: min(size.width - width, max(0, size.width * item.x)),
+                      y: min(size.height - height, max(0, size.height * item.y)), width: width, height: height)
     }
     private var incomingWindows: [WindowInfo] {
         guard let incoming = model?.draggedWindow else { return [] }
@@ -54,7 +64,7 @@ struct MiniLayoutView: View {
                         ForEach(members) { window in windowTile(window,size:CGSize(width:max(30,min(55,size.width / 2)),height:max(24,size.height - 27))) }
                     }
                 }.scrollIndicators(.hidden)
-            }.padding(3).frame(width:max(0,size.width),height:max(0,size.height)).background(.quaternary,in:RoundedRectangle(cornerRadius:5)), group:Set(value.ids)))
+            }.padding(3).frame(width:max(0,size.width),height:max(0,size.height)).background(.quaternary,in:MapPresentation.tile), group:Set(value.ids)))
         }
         guard !children.isEmpty else { return AnyView(Color.clear) }
         let vertical = value.orientation == "v"
@@ -69,14 +79,29 @@ struct MiniLayoutView: View {
     }
     @ViewBuilder private func windowTile(_ window: WindowInfo, size: CGSize) -> some View {
         let image = ApplicationIcon.image(window)
-        let tile = VStack(spacing:3) {
-            Image(nsImage:image).resizable().scaledToFit().frame(width:min(28,max(12,size.width-8)),height:min(28,max(12,size.height-8)))
-            if size.width > 62 && size.height > 53 { Text(window.appName).font(.system(size:10)).lineLimit(1) }
+        let single = spaceID != nil && windows.count == 1 && model?.spaces.first(where: { $0.id == spaceID })?.automaticName != false
+        let showsName = !single && size.width > 62 && size.height > 53
+        let side = max(0, min(single ? 58 : 40, size.width - 6, size.height - (showsName ? 20 : 6)))
+        let tile = WindowThumbnail(window: window, size: size) {
+            VStack(spacing:3) {
+                Image(nsImage:image).resizable().scaledToFit().frame(width:side,height:side)
+                if showsName { Text(window.appName).font(.caption).lineLimit(1) }
+            }
         }.frame(width:max(0,size.width),height:max(0,size.height))
-            .background(Color.accentColor.opacity(0.09),in:RoundedRectangle(cornerRadius:5))
+            .background(LinearGradient(colors: [Color.primary.opacity(0.075), Color.primary.opacity(0.035)], startPoint: .top, endPoint: .bottom), in: MapPresentation.tile)
+            .clipShape(MapPresentation.tile)
+            .overlay(alignment: .topTrailing) {
+                if window.floating {
+                    Image(systemName: window.mode.symbol)
+                        .font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
+                        .frame(width: 18, height: 18)
+                        .background(window.mode == .pinned ? Color.accentColor : Color.black.opacity(0.7), in: Circle())
+                        .padding(3).allowsHitTesting(false)
+                }
+            }
             .contentShape(Rectangle()).help("\(window.appName) · \(window.title)")
             .onTapGesture { onOpen?(window) }
-            .accessibilityLabel("\(window.appName), \(window.title)")
+            .accessibilityLabel("\(window.appName), \(window.title), \(window.mode.title)")
         if let model {
             tile.overlay {
                 WindowDragSource(model:model,window:window,spaceID:spaceID,open:{ onOpen?(window) })
@@ -98,7 +123,7 @@ struct MiniLayoutView: View {
     }
 }
 
-private enum ApplicationIcon {
+enum ApplicationIcon {
     static let cache = NSCache<NSString,NSImage>()
     static func image(_ window:WindowInfo) -> NSImage {
         let key = "\(window.bundleID):\(window.pid)" as NSString

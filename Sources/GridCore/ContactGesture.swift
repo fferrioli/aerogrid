@@ -105,7 +105,17 @@ public struct ContactGestureRecognizer {
         // fresh coherent motion, at a pace that leaves each destination readable.
         if exploring && !armed && !reversing {
             if still { motion.removeAll(); return nil }
-            if let lastStepAt, timestamp-lastStepAt < 0.16 { return nil }
+            if let lastStepAt, timestamp-lastStepAt < 0.16 {
+                // Keep some travel for a smooth continuous stroke, but don't let a
+                // tiny drift after the cooldown spend a full step accumulated earlier.
+                let limit = threshold * 0.75
+                for touch in touches {
+                    guard let value = motion[touch.id] else { continue }
+                    motion[touch.id] = Motion(x: min(limit, max(-limit, value.x)),
+                                              y: min(limit, max(-limit, value.y)))
+                }
+                return nil
+            }
         }
         guard (horizontal ? abs(dx) : abs(dy)) >= threshold else { return nil }
         let forward = (horizontal ? dx : dy) > 0 ? 1.0 : -1.0

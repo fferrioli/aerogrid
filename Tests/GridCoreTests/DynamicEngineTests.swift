@@ -1,7 +1,7 @@
 import XCTest
 @testable import GridCore
 
-final class MapBackend: Backend {
+final class MapBackend: Backend, FullscreenExitRouting {
     var screen: Desktop
     var trees: [String: LayoutSnapshot] = [:]
     var failWindow: UInt32?
@@ -11,9 +11,14 @@ final class MapBackend: Backend {
     var activations: [(String, UInt32?)] = []
     var calls: [String] = []
     var windowMoves: [UInt32] = []
+    var exitPlans: [[FullscreenExit]] = []
+    func planFullscreenExits(_ exits: [FullscreenExit]) throws { exitPlans.append(exits) }
     var failValidation: String?
     var failSnapshot: String?
+    var failNextRestore: String?
     var onSnapshot: ((String) -> Void)?
+    var onRestore: ((String) -> Void)?
+    var onMonitorFocus: ((Int) -> Void)?
     init(_ screen: Desktop) { self.screen = screen }
     func desktop() throws -> Desktop { calls.append("desktop"); return screen }
     func validate(workspace: String, monitor: Int) throws {}
@@ -32,7 +37,11 @@ final class MapBackend: Backend {
         if let window { screen.nativeVisible?[monitor] = window; screen.focusedWindow = window }
         else { screen.nativeVisible?.removeValue(forKey: monitor); screen.visible[monitor] = workspace; screen.focusedWindow = screen.windows?.first(where: { $0.workspace == workspace && !$0.nativeFullscreen })?.id }
     }
-    func focus(monitor: Int, window: UInt32?) throws { screen.focusedMonitor = monitor; if let window { screen.focusedWindow = window } }
+    func focus(monitor: Int, window: UInt32?) throws {
+        screen.focusedMonitor = monitor
+        if let window { screen.focusedWindow = window }
+        onMonitorFocus?(monitor)
+    }
     func focus(window: UInt32) throws { if !ignoresWindowFocus { screen.focusedWindow = window } }
     func windows(workspace: String) throws -> [UInt32] { (screen.windows ?? []).filter { $0.workspace == workspace }.map(\.id) }
     func move(window: UInt32, workspace: String) throws {
@@ -60,7 +69,14 @@ final class MapBackend: Backend {
         }
         return try saved.json()
     }
-    func restore(workspace: String, snapshot: String) throws { trees[workspace] = try LayoutSnapshot(json: snapshot) }
+    func restore(workspace: String, snapshot: String) throws {
+        if failNextRestore == workspace {
+            failNextRestore = nil
+            throw GridError.unavailable("Injected one-shot restore failure")
+        }
+        trees[workspace] = try LayoutSnapshot(json: snapshot)
+        onRestore?(workspace)
+    }
     func layout(workspace: String, profile: String) throws {}
     func setWindows(_ windows: [WindowInfo]) {
         screen.windows = windows
@@ -358,6 +374,31 @@ final class DynamicEngineTests: XCTestCase {
         try engine.navigate(.right, scope: .active, displayID: laptop.id)
         XCTAssertEqual(backend.screen.visible[1], child.workspace)
     }
+    func testRestartDoesNotAdoptTransientEmptyBackendWorkspace() throws {
+        let original = engine.map.spaces
+        backend.screen.backendSession = "fresh"
+        backend.screen.visible[2] = "startup-default"
+        try engine.refresh()
+        XCTAssertEqual(backend.screen.visible[2], external.workspace)
+        XCTAssertEqual(engine.map.spaces.map(\.workspace), original.map(\.workspace))
+        XCTAssertEqual(engine.map.spaces.map(\.rect), original.map(\.rect))
+    }
+
+    func testRestartStillAdoptsNewWindowAndSurvivingVisibleEmptyWorkspace() throws {
+        backend.screen.backendSession = "fresh"
+        // No remembered card or occupied fallback exists for the built-in display.
+        var state = engine.state
+        state.dynamicMap?.connectedCursors[laptop.id] = nil
+        state.lastDesktop?.windowHomes?.removeAll { $0.id == 3 }
+        let remaining = (backend.screen.windows ?? []).filter { $0.id != 3 }
+        backend.setWindows(remaining + [WindowInfo(id: 71, workspace: "new-window")])
+        backend.screen.visible = [1: "surviving-empty", 2: external.workspace]
+        engine = try DynamicEngine(configuration: config, state: state, backend: backend)
+        try engine.refresh()
+        XCTAssertTrue(engine.map.spaces.contains { $0.workspace == "new-window" && !$0.isDormant })
+        XCTAssertTrue(engine.map.spaces.contains { $0.workspace == "surviving-empty" && !$0.isDormant })
+    }
+
     func testBackendRestartRecoversDerivedMembershipAndArrangement() throws {
         try unplug()
         let child = try XCTUnwrap(engine.map.spaces.first { $0.sourceID == external.id })

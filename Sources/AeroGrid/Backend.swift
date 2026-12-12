@@ -1,10 +1,11 @@
 import Foundation
 import GridCore
 
-final class AeroSpaceBackend: Backend, WindowManagerControl {
+final class AeroSpaceBackend: Backend, WindowManagerControl, FullscreenExitRouting {
     var path: String
     var diagnosticHistory: DiagnosticHistory?
     var diagnosticOperation: UUID?
+    var filterDesktop: ((Desktop) throws -> Desktop)?
     init(path: String) { self.path = path }
     @discardableResult func run(_ arguments: [String]) throws -> String {
         let history = diagnosticHistory
@@ -66,11 +67,15 @@ final class AeroSpaceBackend: Backend, WindowManagerControl {
         do {
             let args = includePlacement ? ["grid-layout", "--data", "diagnostics", "status"] : ["grid-layout", "status"]
             let data = Data(try run(args).utf8)
-            guard includePlacement, let history, history.enabled else { return try decoder.decode(Desktop.self, from: data) }
+            guard includePlacement, let history, history.enabled else {
+                let desktop = try decoder.decode(Desktop.self, from: data)
+                return try filterDesktop?(desktop) ?? desktop
+            }
             let status = try decoder.decode(DiagnosticBackendStatus.self, from: data)
-            let snapshot = DiagnosticSnapshot(desktop: status.desktop, placement: status.placement, aliases: history.aliases)
+            let desktop = try filterDesktop?(status.desktop) ?? status.desktop
+            let snapshot = DiagnosticSnapshot(desktop: desktop, placement: status.placement, aliases: history.aliases)
             history.observe(.backend, snapshot, operation: diagnosticOperation)
-            return status.desktop
+            return desktop
         } catch {
             if includePlacement, let history, history.enabled {
                 history.observe(.backend, .unavailableBackend, operation: diagnosticOperation)
@@ -117,6 +122,10 @@ final class AeroSpaceBackend: Backend, WindowManagerControl {
         let data = try JSONEncoder().encode(homes)
         try run(["grid-layout", "--data", String(decoding: data, as: UTF8.self), "recover-homes"])
     }
+    func planFullscreenExits(_ exits: [FullscreenExit]) throws {
+        let data = try JSONEncoder().encode(exits)
+        try run(["grid-layout", "--data", String(decoding: data, as: UTF8.self), "plan-fullscreen-exits"])
+    }
     func move(window: UInt32, workspace: String) throws { try run(["move-node-to-workspace", "--window-id", String(window), workspace]) }
     func moveVerified(window: WindowIdentity, workspace: String) throws {
         let data = try JSONEncoder().encode(window)
@@ -125,6 +134,9 @@ final class AeroSpaceBackend: Backend, WindowManagerControl {
     func moveFullscreen(window: WindowIdentity, workspace: String) throws {
         let data = try JSONEncoder().encode(window)
         try run(["grid-layout", "--workspace", workspace, "--data", String(decoding: data, as: UTF8.self), "move-fullscreen-window"])
+    }
+    func enterFullscreen(window: WindowIdentity) throws {
+        try run(["macos-native-fullscreen", "on", "--window-id", String(window.id)])
     }
     func snapshot(workspace: String) throws -> String { try run(["grid-layout", "--workspace", workspace, "snapshot"]).trimmingCharacters(in: .whitespacesAndNewlines) }
     func restore(workspace: String, snapshot: String) throws { try run(["grid-layout", "--workspace", workspace, "--data", snapshot, "restore"]) }

@@ -4,12 +4,17 @@ import ServiceManagement
 import GridCore
 
 final class AppModel: ObservableObject {
-    @Published var configuration: Configuration
-    @Published var desktop: Desktop?
-    @Published var state = RuntimeState()
+    private var cachedBoards: DisplayBoards?
+    @Published var configuration: Configuration { didSet { cachedBoards = nil } }
+    @Published var desktop: Desktop? { didSet { cachedBoards = nil } }
+    @Published var state = RuntimeState() { didSet { cachedBoards = nil } }
     @Published var message = "Iniciando AeroGrid…"
     @Published var organizationError: String?
-    @Published var gestureMessage = "Swipe to inspect recognition"
+    @Published private(set) var removalNotice: String?
+    private var removalGeneration = 0
+    @Published private(set) var setups: [Setup] = []
+    @Published private(set) var missingBundleIDs: [String] = []
+    @Published private(set) var gestureReading: GestureReading?
     @Published private(set) var paused = false { didSet { if paused { input.reset() } } }
     @Published private(set) var pauseChanging = false
     private var gate = ReconciliationGate()
@@ -21,7 +26,15 @@ final class AppModel: ObservableObject {
     private var managementNeedsSync = true
     private var backendLaunchPolicy = BackendLaunchPolicy()
     private var shuttingDown = false
-    @Published var testingGestures = false { didSet { if testingGestures { input.reset() } } }
+    private var leavingBackendRunning = false
+    @Published var testingGestures = false {
+        didSet {
+            guard oldValue != testingGestures else { return }
+            if !testingGestures { input.configuration = configuration }
+            gestureReading = nil
+            input.reset()
+        }
+    }
     @Published private(set) var recordingLocalDiagnostics: Bool
     @Published var recordingGesturePackets = false {
         didSet {
@@ -32,7 +45,9 @@ final class AppModel: ObservableObject {
             } else if oldValue { gesturePackets.setEnabled(false, discardPending: !recordingLocalDiagnostics) }
         }
     }
-    @Published var inputReady = false
+    @Published var inputReady = false {
+        didSet { if !inputReady && testingGestures { testingGestures = false } }
+    }
     @Published var backendReady = false
     @Published var moveMode = false
     @Published var overviewVisible = false
@@ -42,9 +57,12 @@ final class AppModel: ObservableObject {
     private let backend: AeroSpaceBackend
     private let management: WindowManagerControl
     private var isPreview = false
+    var previewSource: PreviewSession.Discover = WindowCapture.discover
+    @MainActor lazy var previewPreferences = PreviewPreferences(defaults: isPreview ? nil : .standard)
     private let input: GestureInput
     private let queue = DispatchQueue(label: "AeroGrid.engine", qos: .userInitiated)
     private var timer: DispatchSourceTimer?
+    private var nativeRefresh: DispatchWorkItem?
     private var busy = false
     var hasPendingWork: Bool { busy || !pendingOperations.isEmpty }
     private var pendingOperations: [(action: DiagnosticAction, submittedAt: TimeInterval, feedback: Bool, control: Bool, completion: ((Error?) -> Void)?, work: (DynamicEngine) throws -> Void)] = []
@@ -57,12 +75,18 @@ final class AppModel: ObservableObject {
     @Published var navigationHints: [String: NavigationHint] = [:]
     private var overviewWindowID: UInt32?
     private var topologySettlesAt = Date.distantPast
+    var showSettings: (() -> Void)?
+    var settingsDirty = false
+    var savingSettings = false
     var showOverview: (() -> Void)?
     var closeOverview: ((Bool) -> Void)?
     @Published var organizingDrag = false
     @Published var editingOrganization = false
     var organizationMenuOpen = false
     @Published var gestureSelection: NavigationSelection?
+    @Published var keyboardSelection: NavigationSelection?
+    @Published var organizerSearch: OrganizerSearch?
+    var organizerDisplayID: String?
     private var gestureScope: Scope?
     var diagnosticsDirectory: URL { directory.appendingPathComponent(DiagnosticLogFile.directoryName, isDirectory: true) }
     private let diagnostics: DiagnosticHistory
@@ -77,29 +101,55 @@ final class AppModel: ObservableObject {
     @Published var draggedSpace: String?
     @Published var mergePreview: MergePreview?
     @Published var reunitePreview: ReunitePreview?
-    init() throws {
-        directory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/AeroGrid")
+    init(fixture: (URL, FixtureSession.Request)? = nil) throws {
+        directory = fixture?.0 ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/AeroGrid")
         store = try Store(directory: directory)
-        let enabled = diagnosticsPreference.enabled
+        let enabled = fixture != nil || diagnosticsPreference.enabled
         recordingLocalDiagnostics = enabled
         diagnostics = DiagnosticHistory(directory: directory.appendingPathComponent(DiagnosticLogFile.directoryName, isDirectory: true), enabled: enabled)
-        let defaultBackend = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/AeroGrid Backend.app/Contents/Resources/aerospace").path
-        let config = try store.load(Configuration.self, name: "config.json") ?? Configuration(backendPath: defaultBackend)
+        let config: Configuration
+        if let (_, request) = fixture {
+            let role = request.display.builtin ? "builtin" : "external"
+            var isolated = Configuration(backendPath: FixtureSession.backend)
+            let cell = Cell(id: request.workspace, row: 0, column: 0, name: "Fixture", workspace: request.workspace)
+            let reserve = request.workspace + "-laptop"
+            let dormant = Cell(id: reserve, row: 0, column: 8, name: "Dormant fixture", workspace: reserve)
+            isolated.grids = [GridCore.Grid(id: "fixture", name: "Fixture", displayRole: role, columns: 9, cells: [cell, dormant])]
+            isolated.displayAssignments = [role: request.display.id]
+            config = isolated
+        } else {
+            config = try store.load(Configuration.self, name: "config.json") ?? Configuration(backendPath: FixtureSession.backend)
+        }
         try config.validate()
         let saved = try store.load(RuntimeState.self, name: "state.json") ?? RuntimeState()
         configuration = config
+        setups = try store.loadSetups()
         backend = AeroSpaceBackend(path: config.backendPath); management = backend
         backend.diagnosticHistory = diagnostics
+        if let (_, request) = fixture { backend.filterDesktop = request.fixtureDesktop }
         paused = try store.load(WindowManagerPreferences.self,name:"control.json")?.paused ?? false
         engine = try DynamicEngine(configuration: config, state: saved, backend: backend, store: store)
+        if fixture == nil {
+            // Without a kernel boot session to check the backend against, a backend restart could pass for a reboot.
+            if let boot = LoginSession.kernelBootSession() {
+                engine.verifiedBootSession = boot
+                engine.newBootPlaceRestoreInterval = 300
+            }
+            if let login = LoginSession.consoleLoginDate() {
+                let deadline = login.addingTimeInterval(300)
+                engine.placeRestoreDeadline = Date() < deadline ? deadline : nil
+            }
+        }
         input = GestureInput(configuration: config)
         try store.save(config, name: "config.json")
-        input.target = { [weak self] in self?.targetDisplay() }
+        input.target = { [weak self] in
+            guard let self else { return nil }
+            return self.targetDisplay(using: self.input.configuration.targeting)
+        }
         input.shouldSuppressScroll = { [weak self] in
             guard let self else { return false }
             return !self.paused && !self.pauseChanging && !self.testingGestures && self.backendReady && !self.organizingDrag && !self.editingOrganization && !self.organizationMenuOpen
         }
-        input.onDiagnostic = { [weak self] in self?.gestureMessage = $0 }
         input.onTapDisabled = { [weak self] in self?.diagnostics.event("input-tap", ["event": "disabled"], repeating: "input-tap-disabled") }
         input.onSwipe = { [weak self] swipe in self?.handle(swipe) }
         input.onContact = { [weak self] event in self?.handleContact(event) }
@@ -143,6 +193,11 @@ final class AppModel: ObservableObject {
         timer.schedule(deadline: .now(), repeating: 2)
         timer.setEventHandler { [weak self] in self?.refresh() }
         timer.resume(); self.timer = timer
+        notifications.append(NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.scheduleNativeRefresh(after: 0.45)
+        })
         notifications.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             self?.diagnostics.event("lifecycle", ["event": "display-parameters-changed"], repeating: "display-parameters-changed")
             self?.input.reset()
@@ -177,6 +232,7 @@ final class AppModel: ObservableObject {
         })
     }
     func stop() {
+        nativeRefresh?.cancel()
         timer?.cancel(); input.stop(); deferredContacts.removeAll(); pendingOperations.removeAll()
         diagnostics.event("lifecycle", ["event": "stopped"])
         diagnostics.flush()
@@ -195,8 +251,9 @@ final class AppModel: ObservableObject {
             refresh()
         }
     }
-    func targetDisplay() -> String? {
-        if configuration.targeting == .focused { return desktop?.displays.first { $0.monitor == desktop?.focusedMonitor }?.id }
+    func targetDisplay() -> String? { targetDisplay(using: configuration.targeting) }
+    private func targetDisplay(using targeting: Targeting) -> String? {
+        if targeting == .focused { return desktop?.displays.first { $0.monitor == desktop?.focusedMonitor }?.id }
         let point = NSEvent.mouseLocation
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }),
               let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
@@ -240,7 +297,7 @@ final class AppModel: ObservableObject {
             // Polling can be skipped; user actions must survive a refresh already in progress.
             guard !coalesce else { return }
             guard control || pendingOperations.count < 8 else {
-                message = "Too many queued actions; wait for switching to finish"
+                message = "Esperá a que termine el cambio antes de continuar."
                 recordRejected(action, reason: "queueFull"); writeHealth(); completion?(GridError.unavailable(message))
                 return
             }
@@ -265,8 +322,14 @@ final class AppModel: ObservableObject {
             let hints = self.engine.navigationHints()
             DispatchQueue.main.async {
                 self.busy = false
+                if self.overviewVisible, error == nil, self.state.dynamicMap?.undo.last != state.dynamicMap?.undo.last {
+                    self.showRemovalNotice(action: action.name, change: state.dynamicMap?.undo.last)
+                }
                 if self.state != state { self.state = state }
-                if self.desktop != observed { self.desktop = observed }
+                if self.desktop != observed {
+                    self.previewPreferences.cache.retain(Set((observed?.windows ?? []).map(\.identity)))
+                    self.desktop = observed
+                }
                 if self.navigationHints != hints { self.navigationHints = hints }
                 if let selection = self.gestureSelection, let map = state.dynamicMap, let observed,
                    (try? selection.validate(map:map,configuration:self.configuration,desktop:observed)) == nil {
@@ -275,16 +338,21 @@ final class AppModel: ObservableObject {
                 }
                 if let error {
                     if self.message != error.localizedDescription { self.message = error.localizedDescription }
-                    if self.organizationError != self.message { self.organizationError = self.message }
+                    // A transient launch or polling error belongs to service status.
+                    // Keeping it as an organization error masks the recovered map indefinitely.
+                    if action.name != "refresh" && self.organizationError != self.message { self.organizationError = self.message }
                     if feedback && !self.overviewVisible { self.showHUD(self.message) }
                 } else {
                     if !self.backendReady { self.backendReady = true }
                     if (feedback || recoveryNotice != nil) && self.organizationError != nil { self.organizationError = nil }
-                    let message = recoveryNotice ?? (self.paused ? "AeroGrid en pausa" : "Activo · \(observed?.displays.count ?? 0) pantalla(s)")
+                    let message = recoveryNotice ?? (self.paused ? "AeroGrid en pausa" : (observed?.displays.count == 1 ? "1 pantalla conectada" : "\(observed?.displays.count ?? 0) pantallas conectadas"))
                     if self.message != message { self.message = message }
                 }
                 if !self.gate.isOpen(at: ProcessInfo.processInfo.systemUptime), self.message != self.restMessage { self.message = self.restMessage }
                 self.writeHealth()
+                if events.contains(where: { $0.kind == .fullscreenDoubt && $0.reason == "windowed" && $0.count == 1 }) {
+                    self.scheduleNativeRefresh(after: 0.25)
+                }
                 completion?(error)
                 while !self.pendingOperations.isEmpty {
                     let next = self.pendingOperations.removeFirst()
@@ -297,6 +365,24 @@ final class AppModel: ObservableObject {
                     break
                 }
             }
+        }
+    }
+    private func showRemovalNotice(action: String, change: OrganizationUndo?) {
+        removalGeneration += 1
+        removalNotice = nil
+        guard action != "undo", let change else { return }
+        if action == "setWindowMode" {
+            removalNotice = "Ventana · \(change.label)"
+        } else if action == "removeEmptySpace" {
+            removalNotice = "Espacio eliminado"
+        } else if change.before.spaces.contains(where: { old in
+            old.createdForWindow == true && !change.after.spaces.contains { $0.id == old.id }
+        }) {
+            removalNotice = "Espacio temporal retirado"
+        } else { return }
+        let generation = removalGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            if self?.removalGeneration == generation { self?.removalNotice = nil }
         }
     }
     private func recordRejected(_ action: DiagnosticAction, reason: String) {
@@ -319,6 +405,15 @@ final class AppModel: ObservableObject {
         let snapshot = DiagnosticSnapshot(map: engine.map, configuration: engine.configuration,
             desktop: engine.observed, activeGrids: engine.state.activeGrids, aliases: history.aliases)
         history.observe(.map, snapshot, operation: operation)
+    }
+    // A native transition can start just after a regular poll. Re-check it
+    // without installing a faster repeating timer or bypassing the lock gate.
+    private func scheduleNativeRefresh(after delay: TimeInterval) {
+        guard !isPreview, !paused, !shuttingDown else { return }
+        nativeRefresh?.cancel()
+        let item = DispatchWorkItem { [weak self] in self?.refresh() }
+        nativeRefresh = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
     func refresh() {
         guard !shuttingDown else { return }
@@ -354,12 +449,25 @@ final class AppModel: ObservableObject {
                 DispatchQueue.main.async { self.managementNeedsSync = false }
             } catch {
                 DispatchQueue.main.async {
-                    if self.backendReady { self.backendReady = false }
+                    if self.backendReady {
+                        self.backendReady = false
+                        self.previewPreferences.cache.clear()
+                    }
                     self.managementNeedsSync = true
                 }
                 throw error
             }
         }
+    }
+    func refreshFixture() {
+        _ = updateGate()
+        guard reconciliationOpen.value else { return }
+        perform("refresh", feedback: false) { try $0.refresh() }
+    }
+    func openFixtureSpace(_ id: String, display: String) {
+        _ = updateGate()
+        guard reconciliationOpen.value else { return }
+        openSpace(id, displayID: display, feedback: false)
     }
     func navigate(_ direction: Direction, scope: Scope, displayID: String? = nil) {
         let id = displayID ?? targetDisplay()
@@ -378,28 +486,33 @@ final class AppModel: ObservableObject {
         }
     }
     func captureWindowForOverview(_ completion: @escaping () -> Void) {
-        queue.async {
-            let desktop = try? self.backend.desktop()
-            let app = try? self.backend.run(["list-windows", "--focused", "--format", "%{app-bundle-id}"]).trimmingCharacters(in: .whitespacesAndNewlines)
-            DispatchQueue.main.async {
-                if app != "local.AeroGrid" { self.overviewWindowID = desktop?.focusedWindow }
-                completion()
+        guard isPreview || (sessionReady && Date() >= topologySettlesAt) else { completion(); return }
+        perform("refresh", feedback: false, completion: { [weak self] error in
+            if let self, error == nil {
+                let focused = self.desktop?.windows?.first { $0.id == self.desktop?.focusedWindow }
+                if focused?.bundleID != "local.AeroGrid" { self.overviewWindowID = focused?.id }
             }
+            completion()
+        }) { engine in
+            guard self.isPreview || self.reconciliationOpen.value else { return }
+            try engine.refreshForOverview()
         }
     }
     func selectGrid(offset: Int, displayID: String? = nil) { let id = displayID ?? targetDisplay(); perform("selectGrid", display: id) { try $0.selectGrid(offset: offset, displayID: id) } }
     func cycleWindow(offset: Int, displayID: String? = nil) { let id = displayID ?? targetDisplay(); perform("cycleWindow", display: id) { try $0.cycleWindow(offset: offset, displayID: id); try $0.refresh() } }
     func saveProfile() { let id = targetDisplay(); perform("saveProfile", display: id) { try $0.saveProfile(displayID: id) } }
-    func apply(_ config: Configuration) {
-        guard !pauseChanging else { return }
+    func apply(_ config: Configuration, completion: ((Error?) -> Void)? = nil) {
+        guard !pauseChanging else { completion?(GridError.unavailable("Esperá a que termine la pausa.")); return }
+        if testingGestures { testingGestures = false }
         let shouldRefresh = !paused
-        perform("applyConfiguration", feedback:false,control:true) { engine in
+        perform("applyConfiguration", feedback:false,control:true,completion:completion) { engine in
             try engine.updateConfiguration(config)
             self.backend.path = config.backendPath
             DispatchQueue.main.async { self.configuration = config; self.input.configuration = config }
             if shouldRefresh { try engine.refresh() }
         }
     }
+    var sessionReady: Bool { gate.isOpen(at: ProcessInfo.processInfo.systemUptime) }
     private var restMessage: String {
         gate.reason == "locked" ? "En reposo · pantalla bloqueada" : "En reposo · pantalla apagada"
     }
@@ -419,9 +532,11 @@ final class AppModel: ObservableObject {
         reconciliationOpen.value = gate.isOpen(at: now)
         if previous != gate.reason || reopened { diagnostics.event("gate", ["state": gate.reason ?? "open"]) }
         if wasOpen && !gate.isOpen(at: now) {
+            if testingGestures { testingGestures = false }
             // Like a topology change: no gesture, drag or organizer survives into a locked or dark session.
             input.reset(); handleContact(.cancelled); deferredContacts.removeAll()
             endDrag(); closeOverview?(true)
+            MainActor.assumeIsolated { previewPreferences.cache.clear() }
         }
         return reopened
     }
@@ -435,7 +550,8 @@ final class AppModel: ObservableObject {
     }
     func setPaused(_ value:Bool) {
         guard value != paused, !pauseChanging else { return }
-        pauseChanging = true; input.stop(); inputReady = false; deferredContacts.removeAll(); closeOverview?(false); endDrag()
+        MainActor.assumeIsolated { previewPreferences.cache.clear() }
+        pauseChanging = true; testingGestures = false; input.stop(); inputReady = false; deferredContacts.removeAll(); closeOverview?(false); endDrag()
         perform(value ? "pause" : "resume", control:true,completion:{ [weak self] error in
             guard let self else { return }
             self.pauseChanging = false
@@ -452,14 +568,16 @@ final class AppModel: ObservableObject {
             }
         }
     }
-    func prepareToQuit(_ completion:@escaping () -> Void) {
+    func prepareToQuit(preservingBackend: Bool = false, _ completion:@escaping () -> Void) {
         diagnostics.event("lifecycle", ["event": "stopping"])
         shuttingDown = true
+        leavingBackendRunning = preservingBackend
         pauseChanging = true; input.stop(); deferredContacts.removeAll(); pendingOperations.removeAll(); closeOverview?(false)
         queue.async {
-            if !self.isPreview && self.ownsBackend { try? self.backend.setManagementEnabled(false) }
+            let stopBackend = !preservingBackend && !self.isPreview && self.ownsBackend
+            if stopBackend { try? self.backend.setManagementEnabled(false) }
             DispatchQueue.main.async {
-                if !self.isPreview && self.ownsBackend {
+                if stopBackend {
                     for app in NSRunningApplication.runningApplications(withBundleIdentifier:"local.AeroGrid.Backend") { app.terminate() }
                 }
                 completion()
@@ -486,7 +604,10 @@ final class AppModel: ObservableObject {
         NSWorkspace.shared.openApplication(at:url,configuration:options) { [weak self] application, error in
             DispatchQueue.main.async {
                 guard let self else { return }
-                if self.shuttingDown { application?.terminate(); return }
+                if self.shuttingDown {
+                    if !self.leavingBackendRunning { application?.terminate() }
+                    return
+                }
                 self.diagnostics.event("lifecycle", ["event": error == nil ? "backend-launched" : "backend-launch-failed"])
                 guard error != nil else { return }
                 self.message = "No se pudo iniciar el servicio de AeroGrid. Usá Recuperar."
@@ -494,35 +615,53 @@ final class AppModel: ObservableObject {
             }
         }
     }
-    func setLogin(_ enabled: Bool) {
-        do { if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
-        catch { message = error.localizedDescription }
+    func setLogin(_ enabled: Bool) throws {
+        if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        objectWillChange.send()
+        if SMAppService.mainApp.status == .requiresApproval {
+            throw GridError.unavailable("Autorizá AeroGrid en Ajustes del Sistema → General → Ítems de inicio.")
+        }
     }
     var loginEnabled: Bool { SMAppService.mainApp.status == .enabled }
-    func exportConfig() {
+    func exportConfig() throws {
         let panel = NSSavePanel(); panel.nameFieldStringValue = "AeroGrid-config.json"
         if panel.runModal() == .OK, let url = panel.url {
-            do { let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]; try encoder.encode(configuration).write(to: url, options: .atomic) }
-            catch { message = error.localizedDescription }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try encoder.encode(configuration).write(to: url, options: .atomic)
         }
     }
-    func importConfig() {
+    func importConfig() throws -> Configuration? {
         let panel = NSOpenPanel(); panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url {
-            do { let config = try JSONDecoder().decode(Configuration.self, from: Data(contentsOf: url)); try config.validate(); apply(config) }
-            catch { message = error.localizedDescription }
+            let config = try JSONDecoder().decode(Configuration.self, from: Data(contentsOf: url))
+            try config.validate()
+            return config
+        }
+        return nil
+    }
+    /// The event tap can try the unsaved draft, but only the settings view
+    /// receives those events. Neither the engine nor the store sees the draft.
+    func testGestures(using draft: Configuration) {
+        guard !paused, !pauseChanging, inputReady else { return }
+        if !testingGestures {
+            input.configuration = draft
+            testingGestures = true
+        } else if input.configuration != draft {
+            input.configuration = draft
+            gestureReading = nil
+            input.reset()
         }
     }
+
+    var gestureInputConfiguration: Configuration { input.configuration }
+
     private func handle(_ swipe: RecognizedSwipe) {
+        guard !testingGestures else { return }
         let binding = configuration.bindings.first {
             $0.fingers == swipe.fingers && $0.modifiers == swipe.modifiers && $0.direction == swipe.direction
         }
-        let displayName = desktop?.displays.first { $0.id == swipe.displayID }?.name
-            ?? swipe.displayID ?? "Focused display"
-        let action = binding.map { "\($0.action) · \($0.scope == .all ? "All displays" : "This display")" }
-            ?? "No binding"
-        gestureMessage = "\(swipe.fingers) fingers · \(swipe.direction.rawValue) · modifiers \(swipe.modifiers) · \(displayName) · \(action)"
-        guard !paused, !pauseChanging, !testingGestures, backendReady, let binding else { return }
+        guard !paused, !pauseChanging, backendReady, organizerSearch == nil, !editingOrganization, !organizingDrag, !organizationMenuOpen, let binding else { return }
         switch binding.action {
         case "navigate": break // Contact sessions preview now and commit on explicit lift.
         case "next-grid": selectGrid(offset: 1, displayID: swipe.displayID)
@@ -534,6 +673,15 @@ final class AppModel: ObservableObject {
         }
     }
     func handleContact(_ event: ContactGestureEvent) {
+        if testingGestures {
+            switch event {
+            case .step(let swipe):
+                gestureReading = GestureReading(swipe, inverted: input.configuration.invert)
+                return
+            case .ended: return
+            case .cancelled: break
+            }
+        }
         if committingGesture {
             if case .cancelled = event {
                 // Discard only the interrupted contact; completed gestures already queued survive.
@@ -574,7 +722,7 @@ final class AppModel: ObservableObject {
                 try engine.commitNavigation(selection)
             }
         case .step(let swipe):
-            guard !paused, !pauseChanging, !testingGestures, backendReady, !committingGesture, !organizingDrag, !editingOrganization, !organizationMenuOpen,
+            guard !paused, !pauseChanging, !testingGestures, backendReady, !committingGesture, !organizingDrag, !editingOrganization, organizerSearch == nil, !organizationMenuOpen,
                   let binding = configuration.bindings.first(where: { $0.fingers == swipe.fingers && $0.modifiers == swipe.modifiers && $0.direction == swipe.direction }),
                   binding.action == "navigate", let desktop, let map = state.dynamicMap else { return }
             do {
@@ -586,8 +734,8 @@ final class AppModel: ObservableObject {
                 if !moved && selection.isAtOrigin {
                     diagnostics.event("gesture-navigation", ["event": "boundary", "direction": swipe.direction.rawValue], repeating: "gesture-boundary")
                 }
+                keyboardSelection = nil
                 gestureSelection = selection
-                gestureMessage = moved ? "Selección pendiente · soltá para abrir" : "Borde del mapa · soltá o volvé al origen"
                 scheduleNavigationHUD()
             } catch {
                 diagnostics.event("gesture-navigation", ["event": "selection-failed", "outcome": DiagnosticAction.outcome(error)], repeating: "gesture-selection-failed")
@@ -605,12 +753,15 @@ final class AppModel: ObservableObject {
         case "next-window": cycleWindow(offset: 1)
         case "previous-window": cycleWindow(offset: -1)
         case "overview": showOverview?()
+        case "settings": showSettings?()
         case "jump" where args.count >= 2: openSpace(args[1], displayID: args.count > 2 ? args[2] : targetDisplay())
         case "move-space" where args.count == 3: moveSpace(args[1], to: args[2])
         case "move-window" where args.count == 3:
             if let id = UInt32(args[1]), let window = desktop?.windows?.first(where: { $0.id == id }) { moveWindow(window.identity, to: args[2]) }
         case "arrange" where args.count == 4: arrange(args[1], layout: args[2], orientation: args[3])
         case "reunite" where args.count == 2: reunite(args[1])
+        case "restore-places": restorePlaces()
+        case "apply-setup" where args.count == 2: applySetup(id: args[1])
         case "undo": undoOrganization()
         case "recover": recover()
         case "permissions": requestPermission()
@@ -621,19 +772,23 @@ final class AppModel: ObservableObject {
     }
     var spaces: [Space] { state.dynamicMap?.spaces ?? [] }
     func currentSpace(on display: Display) -> Space? {
-        if let native = desktop?.nativeVisible?[display.monitor] { return spaces.first { $0.nativeWindow?.id == native } }
-        return spaces.first { $0.workspace == desktop?.visible[display.monitor] && $0.nativeWindow == nil }
+        guard let desktop, let map = state.dynamicMap else { return nil }
+        return NavigationSelection.current(map: map, display: display, desktop: desktop)
     }
     func windows(in space: Space) -> [WindowInfo] {
-        if let identity = space.nativeWindow { return (desktop?.windows ?? []).filter { $0.identity == identity } }
-        return (desktop?.windows ?? []).filter { $0.workspace == space.workspace && !$0.nativeFullscreen }
+        guard let desktop else { return [] }
+        return NavigationSelection.contents(space, desktop: desktop)
     }
-    func openSpace(_ id: String, displayID: String?) {
-        perform("openSpace", cells: [id], display: displayID) { engine in
-            try engine.jump(cellID: id, displayID: displayID)
-            DispatchQueue.main.async { self.closeOverview?(false) }
+    func openSpace(_ id: String, displayID: String?, focusing window: WindowIdentity? = nil, feedback: Bool = true) {
+        perform("openSpace", cells: [id], display: displayID, window: window, feedback: feedback,
+                completion: { [weak self] error in
+                    if error == nil { self?.closeOverview?(false) }
+                }) { engine in
+            try engine.jump(cellID: id, displayID: displayID, focusing: window)
         }
     }
+    func useAutomaticName(_ id: String) { perform("useAutomaticName", cells: [id]) { try $0.useAutomaticName(id) } }
+    func keepSpace(_ id: String) { perform("keepSpace", cells: [id]) { try $0.keepSpace(id) } }
     func removeEmptySpace(_ id: String) { perform("removeEmptySpace", cells: [id]) { try $0.removeEmptySpace(id) } }
     func renameSpace(_ id: String, name: String) { perform("renameSpace", cells: [id]) { try $0.renameSpace(id, name: name) } }
     func prepareMerge(_ id: String, into target: String) {
@@ -654,6 +809,60 @@ final class AppModel: ObservableObject {
     }
     func moveSpace(_ id: String, to target: String) { perform("moveSpace", cells: [id, target]) { try $0.moveSpace(id, to: target) } }
     func insertSpace(_ id: String, beside target: String, edge: Direction) { perform("insertSpace", cells: [id, target], direction: edge) { try $0.insertSpace(id,beside:target,edge:edge) } }
+    func setWindowMode(_ mode: WindowMode, for window: WindowInfo, requireFocus: Bool = false) {
+        guard window.canChangeMode, mode != window.mode else { return }
+        if mode == .pinned && !isPreview && !CGPreflightScreenCaptureAccess() && !CGRequestScreenCaptureAccess() {
+            let alert = NSAlert()
+            alert.messageText = "Para fijar una ventana, permití la grabación de pantalla"
+            alert.informativeText = "AeroGrid muestra una vista en vivo solo cuando otra app tapa la ventana. Si preferís usarla sin este permiso, elegí Flotante."
+            alert.addButton(withTitle: "Abrir Privacidad y seguridad…")
+            alert.addButton(withTitle: "Usar flotante")
+            alert.addButton(withTitle: "Cancelar")
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+            case .alertSecondButtonReturn: setWindowMode(.floating, for: window, requireFocus: requireFocus)
+            default: break
+            }
+            return
+        }
+        perform("setWindowMode", window: window.identity, completion: { [weak self] error in
+            if error == nil, mode == .floating, let self, self.overviewVisible,
+               self.desktop?.visible.values.contains(window.workspace) == true {
+                self.overviewWindowID = window.id
+            }
+        }) { try $0.setWindowMode(mode, for: window, requireFocus: requireFocus) }
+    }
+    func reportPinFailure() {
+        let reason = CGPreflightScreenCaptureAccess()
+            ? "No se pudo mostrar la vista en vivo. Volvé a fijar la ventana."
+            : "Para fijar la ventana, autorizá Grabación de pantalla para AeroGrid en Privacidad y seguridad."
+        organizationError = reason
+        if !overviewVisible { showHUD(reason) }
+    }
+    func activatePin(_ window: WindowInfo, current: LockedFlag, completion: @escaping (Bool) -> Void) {
+        guard sessionReady, !overviewVisible, gestureSelection == nil, backendReady else { completion(false); return }
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.4
+        perform("activatePin", window: window.identity, feedback: false, completion: { [weak self] error in
+            guard let self else { completion(false); return }
+            completion(error == nil && current.value && self.sessionReady && !self.paused && !self.pauseChanging &&
+                       !self.overviewVisible && self.gestureSelection == nil)
+        }) { engine in
+            // A hover delayed behind a workspace operation must not steal focus later.
+            guard current.value, self.reconciliationOpen.value, ProcessInfo.processInfo.systemUptime < deadline else {
+                current.value = false
+                return
+            }
+            try engine.activatePinnedWindow(window)
+        }
+    }
+    func readActiveWindow(_ completion: @escaping (WindowInfo?) -> Void) {
+        queue.async {
+            let desktop = try? self.backend.desktop()
+            let window = desktop?.windows?.first { $0.id == desktop?.focusedWindow }
+            DispatchQueue.main.async { completion(window) }
+        }
+    }
     func moveWindow(_ window: WindowIdentity, to target: String) { perform("moveWindow", cells: [target], window: window) { try $0.moveWindow(window, to: target) } }
     func dropWindow(_ window: WindowIdentity, to target: String, layout: String, orientation: String) {
         perform("dropWindow", cells: [target], window: window) { try $0.moveWindow(window, to: target, layout: layout, orientation: orientation) }
@@ -674,9 +883,71 @@ final class AppModel: ObservableObject {
         perform("reunite", cells: [preview.sourceID]) { try $0.reunite(sourceID: preview.sourceID, expectedOwners: Set(preview.windows.map(\.identity))) }
         reunitePreview = nil
     }
+    func restorePlaces() {
+        guard isPreview || gate.isOpen(at: ProcessInfo.processInfo.systemUptime) else { return }
+        var count = 0
+        perform("restorePlaces", completion: { [weak self] error in
+            if error == nil { self?.message = count == 0 ? "Todo está en su lugar" : count == 1 ? "Una ventana volvió a su lugar" : "\(count) ventanas volvieron a su lugar" }
+        }) { engine in
+            guard self.isPreview || self.reconciliationOpen.value else { throw GridError.unavailable("La sesión está en reposo") }
+            count = try engine.restorePlaces()
+        }
+    }
+    private func changeSetups(_ action: String, _ change: @escaping (DynamicEngine, inout [Setup]) throws -> Void) {
+        var updated: [Setup] = []
+        perform(action, completion: { [weak self] error in
+            if error == nil { self?.setups = updated }
+        }) { engine in
+            updated = try self.store.loadSetups()
+            try change(engine, &updated)
+            try self.store.saveSetups(updated)
+        }
+    }
+    func saveSetup(name: String) {
+        guard isPreview || gate.isOpen(at: ProcessInfo.processInfo.systemUptime) else { return }
+        changeSetups("saveSetup") { engine, setups in
+            guard self.isPreview || self.reconciliationOpen.value else { throw GridError.unavailable("La sesión está en reposo") }
+            setups.append(try engine.makeSetup(name: name))
+        }
+    }
+    func applySetup(id: String) {
+        guard isPreview || gate.isOpen(at: ProcessInfo.processInfo.systemUptime) else { return }
+        var result: SetupApplyResult?
+        perform("applySetup", completion: { [weak self] error in
+            if error == nil, let result { self?.missingBundleIDs = result.missingBundleIDs }
+        }) { engine in
+            guard self.isPreview || self.reconciliationOpen.value else { throw GridError.unavailable("La sesión está en reposo") }
+            guard let setup = try self.store.loadSetups().first(where: { $0.id == id }) else { throw GridError.stale }
+            result = try engine.applySetup(setup)
+        }
+    }
+    func renameSetup(id: String, name: String) {
+        changeSetups("renameSetup") { _, setups in
+            guard let index = setups.firstIndex(where: { $0.id == id }) else { throw GridError.stale }
+            setups[index].name = name
+        }
+    }
+    func dismissMissingApps() { missingBundleIDs = [] }
+    /// Display name for an app the user is asked to open; shown in the organizer only, never logged.
+    func appDisplayName(bundleID: String) -> String {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return bundleID }
+        return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+    }
+    func deleteSetup(id: String) { changeSetups("deleteSetup") { _, setups in setups.removeAll { $0.id == id } } }
+    func openApp(bundleID: String) {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+            message = "No se encontró la app"; return
+        }
+        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { [weak self] _, error in
+            if error != nil { DispatchQueue.main.async { self?.message = "No se pudo abrir la app" } }
+        }
+    }
     func undoOrganization() { perform("undo") { try $0.undo() } }
     func createSpace(near: String? = nil, moving: WindowIdentity? = nil, displayID: String? = nil) {
-        let display = displayID ?? targetDisplay()
+        let sourceDisplay = near.flatMap { id in
+            desktop?.displays.first { display in boardSpaces(display).contains { $0.id == id } }?.id
+        }
+        let display = displayID ?? sourceDisplay ?? targetDisplay()
         perform("createSpace", cells: near.map { [$0] } ?? [], display: display, window: moving) { engine in
             _ = try engine.createSpace(nearID: near, displayID: display, moving: moving)
         }
@@ -684,15 +955,19 @@ final class AppModel: ObservableObject {
     func createSpaceAt(row: Int, column: Int, moving: WindowIdentity? = nil, displayID: String?) {
         perform("createSpaceAt", display: displayID, window: moving) { _ = try $0.createSpace(nearID:nil,displayID:displayID,row:row,column:column,moving:moving) }
     }
-    var projectedSpaces: [Space] { state.dynamicMap?.projectedSpaces(combined:desktop?.displays.count == 1) ?? [] }
+    var displayBoards: DisplayBoards? {
+        if let cachedBoards { return cachedBoards }
+        guard let desktop, let map = state.dynamicMap else { return nil }
+        let boards = DisplayBoards(map: map, configuration: configuration, desktop: desktop)
+        cachedBoards = boards
+        return boards
+    }
+    var projectedSpaces: [Space] { displayBoards?.spaces ?? [] }
     func boardSpaces(_ display: Display) -> [Space] {
-        guard let desktop else { return [] }
-        let role = configuration.displayAssignments.first { $0.value == display.id }?.key ?? (display.builtin ? "builtin" : "external")
-        let geometry = gestureSelection?.spaces ?? projectedSpaces
-        return geometry.filter { !$0.isDormant && (desktop.displays.count == 1 || ($0.preferredDisplay.map { $0 == display.id } ?? ($0.preferredRole == role))) }
+        (gestureSelection?.boards ?? displayBoards)?.spaces(on: display) ?? []
     }
     func displayName(_ space: Space) -> String {
-        SpaceLabels.title(windows:windows(in:space))
+        space.automaticName == false ? space.name : SpaceLabels.title(windows: windows(in: space))
     }
     func layout(_ space: Space) -> LayoutSnapshot {
         if let identity = space.nativeWindow { return LayoutSnapshot(boot:identity.boot,tree:.root([LayoutNode(id:identity.id,pid:identity.pid)])) }

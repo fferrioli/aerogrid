@@ -13,19 +13,22 @@ public struct WindowInfo: Codable, Equatable, Identifiable {
     public var boot: String
     public var workspace: String
     public var floating: Bool
+    public var pinned: Bool?
     public var title: String
     public var appName: String
     public var bundleID: String
     public var nativeFullscreen: Bool
     public var nativeMonitor: Int?
     public var monitor: Int?
+    public var ruled: Bool?
     public var nativeSpace: String?
     public var identity: WindowIdentity { WindowIdentity(id: id, pid: pid, boot: boot) }
-    public init(id: UInt32, pid: Int32 = 1, boot: String = "test", workspace: String, floating: Bool = false, title: String = "Window", appName: String = "App", bundleID: String = "test", nativeFullscreen: Bool = false, nativeMonitor: Int? = nil, nativeSpace: String? = nil) {
+    public init(id: UInt32, pid: Int32 = 1, boot: String = "test", workspace: String, floating: Bool = false, title: String = "Window", appName: String = "App", bundleID: String = "test", nativeFullscreen: Bool = false, nativeMonitor: Int? = nil, nativeSpace: String? = nil, ruled: Bool? = nil) {
         self.id = id; self.pid = pid; self.boot = boot; self.workspace = workspace; self.floating = floating
         self.title = title; self.appName = appName; self.bundleID = bundleID
         self.nativeFullscreen = nativeFullscreen; self.nativeMonitor = nativeMonitor
         self.nativeSpace = nativeSpace
+        self.ruled = ruled
     }
 }
 public struct LayoutNode: Codable, Equatable {
@@ -62,6 +65,7 @@ public struct FloatingLayout: Codable, Equatable {
     public var y: Double
     public var width: Double
     public var height: Double
+    public var pinned: Bool?
 }
 public struct LayoutSnapshot: Codable, Equatable {
     public var version: Int = 1
@@ -101,11 +105,14 @@ public struct Space: Codable, Equatable, Identifiable {
     public var sourceID: String?
     public var nativeWindow: WindowIdentity?
     public var userCreated: Bool = false
+    /// Only set for a new card made by dropping a normal window on +.
+    public var createdForWindow: Bool?
     public var joinedWhileFolded: Bool? = nil
     public var spanColumns: Int? = nil
     public var spanRows: Int? = nil
     public var boardID: String? = nil
     public var dormant: Bool? = nil
+    public var hiddenFullscreenHome: Bool? = nil
     public var automaticName: Bool? = nil
     public var foldedRect: SpaceRect? = nil
     public init(id: String = UUID().uuidString, name: String, row: Int, column: Int, workspace: String, preferredRole: String) {
@@ -138,6 +145,7 @@ public struct MapCheckpoint: Codable, Equatable {
     public var fullscreens: [FullscreenLink]
     public var homes: [WindowHome]
     public var layouts: [String: String]
+    public var placeTemplates: [String: PlaceTemplate]? = nil
 }
 public struct OrganizationUndo: Codable, Equatable {
     public var label: String
@@ -149,6 +157,23 @@ public struct PendingOrganization: Codable, Equatable {
     public var before: MapCheckpoint
     public var desiredHomes: [WindowHome]
 }
+public struct PlaceRestoreState: Codable, Equatable {
+    public var boot: String
+    public var restored: [WindowIdentity]
+    public var userPlaced: [WindowIdentity]
+    /// End of the automatic restoration window opened when this boot was first sampled late, kept so a restart
+    /// within it continues the window.
+    public var automaticUntil: Date?
+
+    public init(boot: String, restored: [WindowIdentity] = [], userPlaced: [WindowIdentity] = [],
+                automaticUntil: Date? = nil) {
+        self.boot = boot
+        self.restored = restored
+        self.userPlaced = userPlaced
+        self.automaticUntil = automaticUntil
+    }
+}
+
 public struct SpaceMap: Codable, Equatable {
     public var version = 2
     public var spaces: [Space]
@@ -159,6 +184,8 @@ public struct SpaceMap: Codable, Equatable {
     public var fullscreens: [FullscreenLink] = []
     public var fullscreenPlaces: [FullscreenPlace]? = nil
     public var layouts: [String: String] = [:]
+    public var placeRestore: PlaceRestoreState? = nil
+    public var placeTemplates: [String: PlaceTemplate]? = nil
     public var undo: [OrganizationUndo] = []
     public var pending: PendingOrganization?
     public var folded = false

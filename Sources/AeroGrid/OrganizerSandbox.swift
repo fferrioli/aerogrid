@@ -27,7 +27,19 @@ final class OrganizerSandboxBackend: Backend {
         for member in members where !member.floating && !snapshot.tree.ids.contains(member.id) { snapshot.tree.children?.append(LayoutNode(id:member.id,pid:member.pid)) }
         return try snapshot.json()
     }
-    func restore(workspace:String,snapshot:String) throws { layouts[workspace] = try LayoutSnapshot(json:snapshot) }
+    func restore(workspace: String, snapshot: String) throws {
+        let layout = try LayoutSnapshot(json: snapshot)
+        layouts[workspace] = layout
+        screen.windows = screen.windows?.map { window in
+            guard window.workspace == workspace && window.boot == layout.boot else { return window }
+            var updated = window
+            let frame = layout.floating.first { $0.id == window.id && $0.pid == window.pid }
+            updated.floating = frame != nil
+            updated.pinned = frame?.pinned
+            return updated
+        }
+        screen.windowHomes = screen.windows?.map { WindowHome(id: $0.id, pid: $0.pid, boot: $0.boot, workspace: $0.workspace, floating: $0.floating) }
+    }
     func layout(workspace:String,profile:String) throws {}
 }
 
@@ -61,6 +73,7 @@ enum OrganizerSandbox {
         let model = try model()
         let panel = OrganizerPanel(contentRect:NSRect(x:0,y:0,width:820,height:520),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         panel.title = "AeroGrid · Sandbox de organización"; panel.isOpaque = false; panel.backgroundColor = .clear; panel.level = .floating
+        panel.organizer = model
         panel.contentView = NSHostingView(rootView:OverviewView(model:model))
         model.overviewVisible = true
         let size = MapPresentation.panelSize(displays:Array((model.desktop?.displays ?? []).prefix(1)),model:model,editable:true)

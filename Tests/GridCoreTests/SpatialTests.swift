@@ -87,6 +87,24 @@ final class SpatialTests: XCTestCase {
         XCTAssertEqual(map.spaces, old)
     }
 
+    func testExternalProjectionCompactsEmptyLanesAndPreservesSavedLaptopSlots() {
+        var map = SpaceMap(configuration: Configuration(backendPath: "/unused"))
+        let laptop = Space(id: "laptop", name: "Laptop", row: 1, column: 3, workspace: "laptop", preferredRole: "builtin")
+        var first = Space(id: "first", name: "First", row: 5, column: 7, workspace: "first", preferredRole: "external")
+        first.rect = SpaceRect(row: 5, column: 7, width: 2, height: 2)
+        let second = Space(id: "second", name: "Second", row: 12, column: 20, workspace: "second", preferredRole: "external")
+        var saved = Space(id: "saved", name: "Saved", row: 5, column: 20, workspace: "saved", preferredRole: "external")
+        saved.foldedRect = SpaceRect(row: 3, column: 8)
+        map.spaces = [laptop, first, second, saved]
+
+        let combined = Dictionary(uniqueKeysWithValues: map.projectedSpaces(combined: true).map { ($0.id, $0.rect) })
+        XCTAssertEqual(combined["laptop"], laptop.rect)
+        XCTAssertEqual(combined["first"], SpaceRect(row: 2, column: 3, width: 2, height: 2))
+        XCTAssertEqual(combined["second"], SpaceRect(row: 4, column: 5))
+        XCTAssertEqual(combined["saved"], saved.foldedRect)
+        XCTAssertEqual(map.projectedSpaces(combined: false), [laptop, first, second, saved])
+    }
+
     func testCombinedProjectionPlacesCollisionBesideSourceInsteadOfFarFrontier() throws {
         var map = SpaceMap(configuration: Configuration(backendPath: "/unused"))
         map.version = 3
@@ -307,5 +325,43 @@ extension DynamicEngineTests {
         XCTAssertEqual(try LayoutSnapshot(json:XCTUnwrap(engine.map.layouts[inactive.id])).tree,tree)
         XCTAssertEqual(backend.screen.visible,visible)
         XCTAssertTrue(backend.activations.isEmpty)
+    }
+}
+
+extension SpatialTests {
+    func testDiagonalFallbackAvoidsJumpingManyRowsForACloserColumn() throws {
+        let origin = Space(id: "a", name: "A", row: 0, column: 0, workspace: "a", preferredRole: "external")
+        let far = Space(id: "b", name: "B", row: 8, column: 1, workspace: "b", preferredRole: "external")
+        let near = Space(id: "c", name: "C", row: 1, column: 2, workspace: "c", preferredRole: "external")
+        XCTAssertEqual(try next(NavigationAnchor(space: origin), .right, spaces: [origin, far, near]).spaceID, near.id)
+    }
+}
+
+extension DynamicEngineTests {
+    func testGestureCanSkipIntentionalEmptyButJumpAndUndoStillWork() throws {
+        let source = try XCTUnwrap(engine.map.spaces.first { $0.id == external.id })
+        let empty = try engine.createSpace(nearID: source.id, displayID: ultra.id, row: source.row, column: source.column + 1)
+        let window = try XCTUnwrap(backend.screen.windows?.first?.identity)
+        let target = try engine.createSpace(nearID: empty, displayID: ultra.id, row: source.row, column: source.column + 2, moving: window)
+        config.skipEmptySpaces = true
+        engine = try DynamicEngine(configuration: config, state: engine.state, backend: backend)
+        try engine.refresh()
+        var selection = try NavigationSelection(map: engine.map, configuration: config, desktop: backend.screen, scope: .active, displayID: ultra.id)
+        XCTAssertEqual(selection.neighbors(on: ultra.id)[.right], target)
+        XCTAssertTrue(selection.isAtOrigin)
+        XCTAssertTrue(selection.step(.right))
+        XCTAssertFalse(selection.step(.right))
+        XCTAssertTrue(selection.atBoundary)
+        XCTAssertEqual(selection.neighbors(on: ultra.id)[.left], source.id)
+        XCTAssertTrue(selection.step(.left))
+        XCTAssertFalse(selection.atBoundary)
+        XCTAssertTrue(selection.isAtOrigin)
+        try engine.navigate(.right, scope: .active, displayID: ultra.id)
+        XCTAssertEqual(engine.currentSpace(on: ultra)?.id, target)
+        try engine.jump(cellID: empty, displayID: ultra.id)
+        XCTAssertEqual(engine.currentSpace(on: ultra)?.id, empty)
+        try engine.removeEmptySpace(empty)
+        try engine.undo()
+        XCTAssertTrue(engine.map.spaces.contains { $0.id == empty })
     }
 }

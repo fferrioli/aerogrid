@@ -126,6 +126,20 @@ final class MacApp: AbstractApp {
         }
     }
 
+    /// A native Space switch can leave another window of this app focused.
+    /// Register only the requested window if AX now exposes it.
+    @MainActor func gridDiscoverWindow(_ id: UInt32) async throws -> MacWindow? {
+        if let existing = MacWindow.allWindowsMap[id] { return existing.macApp === self ? existing : nil }
+        let found = try await thread?.runInLoop(.nonCancellable) { [nsApp, axApp, windows] job in
+            for (candidate, element) in axApp.threadGuarded.get(Ax.windowsAttr) ?? [] where candidate == id {
+                return try windows.threadGuarded.getOrRegisterAxWindow(windowId: id, element, nsApp, job) != nil
+            }
+            return false
+        }
+        guard found == true else { return nil }
+        return try await MacWindow.getOrRegister(windowId: id, macApp: self)
+    }
+
     // todo merge together with detectNewWindows
     func getFocusedWindow(_ cm: CancellationMode) async throws -> Window? {
         let windowId = try await thread?.runInLoop(cm) { [nsApp, axApp, windows] job in

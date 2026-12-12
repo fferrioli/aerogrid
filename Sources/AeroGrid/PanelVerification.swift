@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import GridCore
 
 /// Exercises the real AppKit panel lifecycle with fake windows/backend, without an input tap.
@@ -116,8 +117,104 @@ enum PanelVerification {
         queuedModel.setPaused(true); spin(0.4)
         try require(queuedModel.paused && !queuedModel.pauseChanging,"A full action queue prevented pause")
         try require(queuedModel.spaces.count == queuedCount+1,"Queued organizations continued after pause was requested")
-        let report:[String:Any] = ["pauseTakesPriorityOverQueuedOrganizations":true,"pauseResumeControlsEngine":true,"organizationBlockedWhilePaused":true,"settingsEditableWhilePaused":true,"pausePreferencePersisted":true,"onePanelWhileHeld":true,"sameWindowAcrossSteps":true,"noPanelAfterCommit":true,
+        try verifyOrganizer()
+        let report:[String:Any] = ["organizerSearch":true,"organizerKeyboardAndDelete":true,"pauseTakesPriorityOverQueuedOrganizations":true,"pauseResumeControlsEngine":true,"organizationBlockedWhilePaused":true,"settingsEditableWhilePaused":true,"pausePreferencePersisted":true,"onePanelWhileHeld":true,"sameWindowAcrossSteps":true,"noPanelAfterCommit":true,
             "noPanelAfterFocus":true,"noDelayedQuickSwipePanel":true,"consecutiveQuickGesturesCommitted":true,"cancelPreservesCompletedQueue":true,"normalizedInvertedPacketsCommitted":true,"corroboratedReleaseCommitted":true,"heldCrossesSeveralNeighbors":true,"heldCommitsOnlyOnLift":true,"usesRealAppKitPanels":true,"usesRealPhysicalGestures":false,"writesUserState":false]
         try JSONSerialization.data(withJSONObject:report,options:[.prettyPrinted,.sortedKeys]).write(to:output,options:.atomic)
+    }
+
+    private static func verifyOrganizer() throws {
+        let model = try OrganizerSandbox.model()
+        let panel = OrganizerPanel(contentRect: NSRect(x: 0, y: 0, width: 800, height: 640),
+                                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.organizer = model
+        model.overviewVisible = true
+        defer {
+            panel.orderOut(nil)
+            panel.contentView = nil
+            try? FileManager.default.removeItem(at: model.directory)
+        }
+        func spin() { RunLoop.current.run(until: Date().addingTimeInterval(0.2)) }
+        func key(_ code: UInt16, text: String = "", flags: NSEvent.ModifierFlags = []) throws {
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)
+            else { throw GridError.stale }
+            panel.sendEvent(event)
+        }
+        let display = "preview-ultra"
+        let before = model.spaces.count
+        model.createSpaceAt(row: 2, column: 0, displayID: display)
+        spin()
+        guard model.spaces.count == before + 1, let empty = model.spaces.last else { throw GridError.invalid("Missing fixture card") }
+        panel.contentView = NSHostingView(rootView: OverviewView(model: model))
+        panel.contentView?.layoutSubtreeIfNeeded()
+        panel.alphaValue = 0
+        panel.orderFront(nil)
+        spin()
+        let visible = model.desktop?.visible
+        panel.makeKey()
+        try key(3, text: "f", flags: .command)
+        spin()
+        guard model.organizerSearch != nil else { throw GridError.invalid("Command-F did not open search") }
+        try key(17, text: "t")
+        spin()
+        guard let search = model.organizerSearch, search.query == "t" else { throw GridError.invalid("Typing did not reach the search field") }
+        try key(14, text: "e")
+        spin()
+        guard model.organizerSearch?.query == "te" else { throw GridError.invalid("Search dropped typed characters") }
+        try key(125)
+        guard model.organizerSearch?.selected != nil else { throw GridError.invalid("Arrow keys did not select a search result") }
+        try key(51, text: "\u{7f}")
+        spin()
+        guard model.organizerSearch?.query == "t", model.spaces.count == before + 1 else {
+            throw GridError.invalid("Delete inside search must edit text, never remove a card")
+        }
+        try key(53)
+        spin()
+        guard model.organizerSearch == nil, model.desktop?.visible == visible else { throw GridError.invalid("Escape did not return to the board") }
+        try key(123) // left
+        try key(51) // cannot delete a populated card
+        try key(125)
+        try key(125)
+        spin()
+        guard model.keyboardSpaceID == empty.id, model.desktop?.visible == visible, model.spaces.count == before + 1 else {
+            throw GridError.invalid("Arrow keys did not preview the requested empty card")
+        }
+        try key(51)
+        spin()
+        guard model.spaces.count == before, model.desktop?.visible == visible else { throw GridError.invalid("Keyboard deletion failed") }
+        model.undoOrganization()
+        spin()
+        // Deliver events only to this fixture panel. No global clicks or Accessibility access.
+        func surface(in view: NSView) -> WindowDropSurfaceView? {
+            if let card = view as? WindowDropSurfaceView, card.spaceID == empty.id { return card }
+            for child in view.subviews {
+                if let card = surface(in: child) { return card }
+            }
+            return nil
+        }
+        guard let content = panel.contentView, let card = surface(in: content) else {
+            throw GridError.invalid("Undo did not restore the empty card")
+        }
+        let frame = card.convert(card.bounds, to: nil)
+        let point = NSPoint(x: frame.midX, y: frame.midY - 32)
+        panel.makeKey()
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) else { throw GridError.stale }
+            panel.sendEvent(event)
+        }
+        panel.orderOut(nil)
+        spin()
+        guard model.removalNotice != nil, model.spaces.count == before, model.desktop?.visible == visible else { throw GridError.invalid("Direct delete activated the wrong card") }
+        try key(124) // right
+        let expected = model.keyboardSpaceID
+        try key(36)
+        spin()
+        guard let expected, model.state.dynamicMap?.cursors[display] == expected, model.desktop?.visible != visible else {
+            throw GridError.invalid("Return did not open the selected card")
+        }
     }
 }

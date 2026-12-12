@@ -38,6 +38,11 @@ struct MacosNativeFullscreenCommand: Command {
             if let parent = window.parent { window.layoutReason = .macos(prevParentKind: parent.kind) }
             window.bind(to: workspace.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1, index: INDEX_BIND_LAST)
         } else { // Exit fullscreen
+            // AXFullScreen changes asynchronously. Let normalisation commit
+            // the planned exit on a verified desktop, just like a green-button exit.
+            if gridOwnsBackendUI(), gridFullscreenExits[window.windowId]?.matches(window, in: workspace) == true {
+                return .succ
+            }
             switch window.layoutReason {
                 case .macos(let prevParentKind):
                     do {
