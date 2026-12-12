@@ -104,11 +104,15 @@ struct GridFullscreenUnknownTracker {
 @MainActor func gridNativeMonitor(windowSpaces: [UInt64]?, displays: [GridNativeDisplay]?) -> MonitorInfo? {
     guard let displays, let windowSpaces,
           let display = displays.first(where: { d in d.spaces.contains { $0.type == 4 && windowSpaces.contains($0.id) } }) else { return nil }
-    return sortedMonitorInfos.first { monitor in
+    return gridMonitor(displayID: display.id)
+}
+
+@MainActor func gridMonitor(displayID: String) -> MonitorInfo? {
+    sortedMonitorInfos.first { monitor in
         let screen = NSScreen.screens[monitor.monitorAppKitNsScreenScreensId - 1]
         let cg = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
         guard let uuid = CGDisplayCreateUUIDFromDisplayID(cg)?.takeRetainedValue() else { return false }
-        return CFUUIDCreateString(nil, uuid) as String == display.id
+        return CFUUIDCreateString(nil, uuid) as String == displayID
     }
 }
 
@@ -222,12 +226,8 @@ func gridCanFocusTarget(_ display: GridNativeDisplay, destination: UInt64, windo
 }
 
 @MainActor func gridNativeFocusSpace(_ space: UInt64) async throws {
-    guard let display = nativeDisplays()?.first(where: { $0.spaces.contains { $0.id == space } }), let monitor = sortedMonitorInfos.first(where: { m in
-        let screen = NSScreen.screens[m.monitorAppKitNsScreenScreensId - 1]
-        let cg = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
-        guard let uuid = CGDisplayCreateUUIDFromDisplayID(cg)?.takeRetainedValue() else { return false }
-        return CFUUIDCreateString(nil, uuid) as String == display.id
-    }) else { throw NSError(domain: "Native Space unavailable", code: 1) }
+    guard let display = nativeDisplays()?.first(where: { $0.spaces.contains { $0.id == space } }),
+          let monitor = gridMonitor(displayID: display.id) else { throw NSError(domain: "Native Space unavailable", code: 1) }
     try await gridNativeSwitch(display: display, destination: space, monitor: monitor)
 }
 
@@ -237,15 +237,41 @@ func gridCanFocusTarget(_ display: GridNativeDisplay, destination: UInt64, windo
     if nativeDisplays()?.count == 1 && monitorInfos.count > 1 {
         throw NSError(domain: "Enable Displays have separate Spaces for independent native fullscreen navigation", code: 1)
     }
-    // Target the display temporarily; restore the pointer after verified native navigation.
-    let oldPoint = CGEvent(source: nil)?.location
-    defer { if let oldPoint { CGWarpMouseCursorPosition(oldPoint) } }
+    // Retained homes have no AX window to raise. Route both Dock events to
+    // the actual screen even if the picker is on a different one.
+    let point = monitor.rect.center
+    guard let oldPoint = CGEvent(source: nil)?.location else { throw NSError(domain: "Cannot read pointer position", code: 1) }
+    var warped = false
+    defer {
+        // Don't snap back if the user moved the pointer during the transition.
+        if warped, let now = CGEvent(source: nil)?.location, abs(now.x - point.x) <= 1, abs(now.y - point.y) <= 1 {
+            CGWarpMouseCursorPosition(oldPoint)
+        }
+    }
     for _ in 0..<display.spaces.count {
         guard let current = nativeDisplays()?.first(where: { $0.id == display.id }),
               let currentIndex = current.spaces.firstIndex(where: { $0.id == current.current }),
               let destinationIndex = current.spaces.firstIndex(where: { $0.id == destination }) else { throw NSError(domain: "Display or Space disappeared during native navigation", code: 1) }
         if current.current == destination { return }
-        guard AeroGridPostSpaceSwipe(monitor.rect.center, destinationIndex > currentIndex ? 1 : -1) else { throw NSError(domain: "Cannot post native space switch", code: 1) }
+        let direction: Int32 = destinationIndex > currentIndex ? 1 : -1
+        if !warped {
+            guard CGWarpMouseCursorPosition(point) == .success else { throw NSError(domain: "Cannot target native display", code: 1) }
+            warped = true
+            try await Task.sleep(for: .milliseconds(30))
+            guard let targeted = nativeDisplays()?.first(where: { $0.id == display.id }) else {
+                throw NSError(domain: "Display disappeared during native navigation", code: 1)
+            }
+            if targeted.current == destination { return }
+            guard targeted.current == current.current, targeted.spaces.map(\.id) == current.spaces.map(\.id) else {
+                throw NSError(domain: "Spaces changed during native navigation", code: 1)
+            }
+        }
+        guard let begin = AeroGridCreateSpaceSwipe(point, direction, false),
+              let end = AeroGridCreateSpaceSwipe(point, direction, true) else {
+            throw NSError(domain: "Cannot post native space switch", code: 1)
+        }
+        begin.post(tap: .cgSessionEventTap)
+        end.post(tap: .cgSessionEventTap)
         var changed = false
         for _ in 0..<30 {
             try await Task.sleep(for: .milliseconds(30))

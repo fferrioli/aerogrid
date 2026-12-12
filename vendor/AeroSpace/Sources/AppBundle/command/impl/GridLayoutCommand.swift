@@ -266,7 +266,7 @@ private func gridLegacyBootTime() -> String? {
 }
 struct GridLayoutCommand: Command {
     let args: GridLayoutCmdArgs
-    var shouldResetClosedWindowsCache: Bool { !["status", "snapshot", "debug-blind"].contains(args.operation.val) }
+    var shouldResetClosedWindowsCache: Bool { !["status", "snapshot", "debug-blind", "plan-fullscreen-exits"].contains(args.operation.val) }
     func run(_ env: CmdEnv, _ io: CmdIo) async -> BinaryExitCode {
         await run(env, io, ownsBackendUI: gridOwnsBackendUI())
     }
@@ -299,6 +299,14 @@ struct GridLayoutCommand: Command {
             if args.operation.val == "native-focus" {
                 guard let id = args.data.flatMap(UInt64.init) else { return .fail(io.err("Expected native Space ID")) }
                 try await gridNativeFocusSpace(id)
+                return .succ
+            }
+            if args.operation.val == "plan-fullscreen-exits" {
+                guard ownsBackendUI, let data = args.data,
+                      let plans = GridFullscreenExit.validated(
+                        try JSONDecoder().decode([GridFullscreenExit].self, from: Data(data.utf8)), boot: gridBootIdentity()
+                      ) else { return .fail(io.err("Invalid fullscreen exit plan")) }
+                gridFullscreenExits = plans
                 return .succ
             }
             if args.operation.val == "recover-homes" {

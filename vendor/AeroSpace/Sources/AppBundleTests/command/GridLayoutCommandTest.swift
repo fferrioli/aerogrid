@@ -1,6 +1,7 @@
 @testable import AppBundle
 import Common
 import CoreGraphics
+import PrivateApi
 import XCTest
 
 private final class GridStatusTestApp: AbstractApp {
@@ -18,6 +19,15 @@ private final class GridStatusTestWindow: Window {
 }
 
 @MainActor final class GridLayoutCommandTest: XCTestCase {
+    func testDockSwipeTargetsBothPhasesAtTheRequestedDisplayWithoutPosting() throws {
+        for point in [CGPoint(x: 2560, y: 720), CGPoint(x: -860, y: 1993)] {
+            for ended in [false, true] {
+                let event = try XCTUnwrap(AeroGridCreateSpaceSwipe(point, 1, ended))
+                XCTAssertEqual(event.location, point)
+                XCTAssertEqual(event.getIntegerValueField(try XCTUnwrap(CGEventField(rawValue: 132))), ended ? 4 : 1)
+            }
+        }
+    }
     override func setUp() async throws { setUpWorkspacesForTests() }
     private func execute(_ args: [String]) async -> CmdIoImpl {
         let io = CmdIoImpl(stdin: .emptyStdin)

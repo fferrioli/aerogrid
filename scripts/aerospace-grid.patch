@@ -153,12 +153,74 @@ index c611f75..42e61af 100644
              case .joinWith:
                  command = JoinWithCommand(args: self as! JoinWithCmdArgs)
              case .layout:
+diff --git a/Sources/AppBundle/command/impl/GridFullscreenExit.swift b/Sources/AppBundle/command/impl/GridFullscreenExit.swift
+new file mode 100644
+index 0000000..da05d4e
+--- /dev/null
++++ b/Sources/AppBundle/command/impl/GridFullscreenExit.swift
+@@ -0,0 +1,56 @@
++import AppKit
++
++/// One-shot instructions for a visible fullscreen whose card was explicitly
++/// separated from its normal siblings. Never persisted by the backend.
++struct GridFullscreenExit: Codable {
++    let window: GridMoveIdentity
++    let source: String
++    let destination: String
++    let displayID: String
++
++    static func validated(_ plans: [Self], boot: String) -> [UInt32: Self]? {
++        guard plans.count <= 32, Set(plans.map(\.window.id)).count == plans.count,
++              Set(plans.map(\.destination)).count == plans.count,
++              plans.allSatisfy({ $0.window.boot == boot && !$0.displayID.isEmpty &&
++                  $0.source != $0.destination && !$0.source.isEmpty &&
++                  $0.destination.range(of: "^grid-exit-[0-9a-f]{32}$", options: .regularExpression) != nil
++              }) else { return nil }
++        return Dictionary(uniqueKeysWithValues: plans.map { ($0.window.id, $0) })
++    }
++
++    func matchesNormalSpace(_ displays: [GridNativeDisplay]?, spaces: [UInt64]?) -> Bool {
++        guard let display = displays?.first(where: { $0.id == displayID }), spaces == [display.current] else { return false }
++        return display.spaces.contains { $0.id == display.current && $0.type == 0 }
++    }
++
++    /// Bind directly before the first windowed layout. The original group's
++    /// normal windows must never split to make room for this window.
++    @MainActor func apply(to live: Window, in home: Workspace, monitor: MonitorInfo) -> Bool {
++        guard live.windowId == window.id, live.app.pid == window.pid, home.name == source,
++              live.parent === home.macOsNativeFullscreenWindowsContainer,
++              case .macos(let kind) = live.layoutReason else { return false }
++        let target = Workspace.get(byName: destination)
++        guard target.isEffectivelyEmpty, !target.isVisible, target.forceAssignedMonitor == nil,
++              !config.persistentWorkspaces.contains(destination),
++              placeWorkspaceOnMonitor(target, targetMonitor: monitor) else { return false }
++        let wasFocused = focus.windowOrNil === live
++        live.layoutReason = .standard
++        if kind == .floatingWindowsContainer {
++            live.bindAsFloatingWindow(to: target)
++        } else {
++            live.bind(to: target.rootTilingContainer, adaptiveWeight: WEIGHT_AUTO, index: INDEX_BIND_LAST)
++        }
++        if wasFocused { _ = live.focusWindow() }
++        gridRestoreAfterNativeExit(home)
++        return true
++    }
++}
++
++@MainActor var gridFullscreenExits: [UInt32: GridFullscreenExit] = [:]
++
++@MainActor func gridApplyFullscreenExit(_ window: Window, home: Workspace) -> Bool {
++    guard let plan = gridFullscreenExits.removeValue(forKey: window.windowId),
++          !gridSessionIsLocked(), plan.matchesNormalSpace(nativeDisplays(), spaces: gridWindowSpaceIDs(window.windowId)),
++          let monitor = gridMonitor(displayID: plan.displayID) else { return false }
++    return plan.apply(to: window, in: home, monitor: monitor)
++}
 diff --git a/Sources/AppBundle/command/impl/GridLayoutCommand.swift b/Sources/AppBundle/command/impl/GridLayoutCommand.swift
 new file mode 100644
-index 0000000..45631d1
+index 0000000..e78e2b6
 --- /dev/null
 +++ b/Sources/AppBundle/command/impl/GridLayoutCommand.swift
-@@ -0,0 +1,733 @@
+@@ -0,0 +1,741 @@
 +// AeroGrid's versioned, narrowly scoped layout snapshot extension.
 +import AppKit
 +import Common
@@ -427,7 +489,7 @@ index 0000000..45631d1
 +}
 +struct GridLayoutCommand: Command {
 +    let args: GridLayoutCmdArgs
-+    var shouldResetClosedWindowsCache: Bool { !["status", "snapshot", "debug-blind"].contains(args.operation.val) }
++    var shouldResetClosedWindowsCache: Bool { !["status", "snapshot", "debug-blind", "plan-fullscreen-exits"].contains(args.operation.val) }
 +    func run(_ env: CmdEnv, _ io: CmdIo) async -> BinaryExitCode {
 +        await run(env, io, ownsBackendUI: gridOwnsBackendUI())
 +    }
@@ -460,6 +522,14 @@ index 0000000..45631d1
 +            if args.operation.val == "native-focus" {
 +                guard let id = args.data.flatMap(UInt64.init) else { return .fail(io.err("Expected native Space ID")) }
 +                try await gridNativeFocusSpace(id)
++                return .succ
++            }
++            if args.operation.val == "plan-fullscreen-exits" {
++                guard ownsBackendUI, let data = args.data,
++                      let plans = GridFullscreenExit.validated(
++                        try JSONDecoder().decode([GridFullscreenExit].self, from: Data(data.utf8)), boot: gridBootIdentity()
++                      ) else { return .fail(io.err("Invalid fullscreen exit plan")) }
++                gridFullscreenExits = plans
 +                return .succ
 +            }
 +            if args.operation.val == "recover-homes" {
@@ -894,10 +964,10 @@ index 0000000..45631d1
 +}
 diff --git a/Sources/AppBundle/command/impl/GridNativeSpaces.swift b/Sources/AppBundle/command/impl/GridNativeSpaces.swift
 new file mode 100644
-index 0000000..ced0a21
+index 0000000..1125633
 --- /dev/null
 +++ b/Sources/AppBundle/command/impl/GridNativeSpaces.swift
-@@ -0,0 +1,279 @@
+@@ -0,0 +1,305 @@
 +import AppKit
 +import Common
 +import PrivateApi
@@ -1004,11 +1074,15 @@ index 0000000..ced0a21
 +@MainActor func gridNativeMonitor(windowSpaces: [UInt64]?, displays: [GridNativeDisplay]?) -> MonitorInfo? {
 +    guard let displays, let windowSpaces,
 +          let display = displays.first(where: { d in d.spaces.contains { $0.type == 4 && windowSpaces.contains($0.id) } }) else { return nil }
-+    return sortedMonitorInfos.first { monitor in
++    return gridMonitor(displayID: display.id)
++}
++
++@MainActor func gridMonitor(displayID: String) -> MonitorInfo? {
++    sortedMonitorInfos.first { monitor in
 +        let screen = NSScreen.screens[monitor.monitorAppKitNsScreenScreensId - 1]
 +        let cg = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
 +        guard let uuid = CGDisplayCreateUUIDFromDisplayID(cg)?.takeRetainedValue() else { return false }
-+        return CFUUIDCreateString(nil, uuid) as String == display.id
++        return CFUUIDCreateString(nil, uuid) as String == displayID
 +    }
 +}
 +
@@ -1122,12 +1196,8 @@ index 0000000..ced0a21
 +}
 +
 +@MainActor func gridNativeFocusSpace(_ space: UInt64) async throws {
-+    guard let display = nativeDisplays()?.first(where: { $0.spaces.contains { $0.id == space } }), let monitor = sortedMonitorInfos.first(where: { m in
-+        let screen = NSScreen.screens[m.monitorAppKitNsScreenScreensId - 1]
-+        let cg = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
-+        guard let uuid = CGDisplayCreateUUIDFromDisplayID(cg)?.takeRetainedValue() else { return false }
-+        return CFUUIDCreateString(nil, uuid) as String == display.id
-+    }) else { throw NSError(domain: "Native Space unavailable", code: 1) }
++    guard let display = nativeDisplays()?.first(where: { $0.spaces.contains { $0.id == space } }),
++          let monitor = gridMonitor(displayID: display.id) else { throw NSError(domain: "Native Space unavailable", code: 1) }
 +    try await gridNativeSwitch(display: display, destination: space, monitor: monitor)
 +}
 +
@@ -1137,15 +1207,41 @@ index 0000000..ced0a21
 +    if nativeDisplays()?.count == 1 && monitorInfos.count > 1 {
 +        throw NSError(domain: "Enable Displays have separate Spaces for independent native fullscreen navigation", code: 1)
 +    }
-+    // Target the display temporarily; restore the pointer after verified native navigation.
-+    let oldPoint = CGEvent(source: nil)?.location
-+    defer { if let oldPoint { CGWarpMouseCursorPosition(oldPoint) } }
++    // Retained homes have no AX window to raise. Route both Dock events to
++    // the actual screen even if the picker is on a different one.
++    let point = monitor.rect.center
++    guard let oldPoint = CGEvent(source: nil)?.location else { throw NSError(domain: "Cannot read pointer position", code: 1) }
++    var warped = false
++    defer {
++        // Don't snap back if the user moved the pointer during the transition.
++        if warped, let now = CGEvent(source: nil)?.location, abs(now.x - point.x) <= 1, abs(now.y - point.y) <= 1 {
++            CGWarpMouseCursorPosition(oldPoint)
++        }
++    }
 +    for _ in 0..<display.spaces.count {
 +        guard let current = nativeDisplays()?.first(where: { $0.id == display.id }),
 +              let currentIndex = current.spaces.firstIndex(where: { $0.id == current.current }),
 +              let destinationIndex = current.spaces.firstIndex(where: { $0.id == destination }) else { throw NSError(domain: "Display or Space disappeared during native navigation", code: 1) }
 +        if current.current == destination { return }
-+        guard AeroGridPostSpaceSwipe(monitor.rect.center, destinationIndex > currentIndex ? 1 : -1) else { throw NSError(domain: "Cannot post native space switch", code: 1) }
++        let direction: Int32 = destinationIndex > currentIndex ? 1 : -1
++        if !warped {
++            guard CGWarpMouseCursorPosition(point) == .success else { throw NSError(domain: "Cannot target native display", code: 1) }
++            warped = true
++            try await Task.sleep(for: .milliseconds(30))
++            guard let targeted = nativeDisplays()?.first(where: { $0.id == display.id }) else {
++                throw NSError(domain: "Display disappeared during native navigation", code: 1)
++            }
++            if targeted.current == destination { return }
++            guard targeted.current == current.current, targeted.spaces.map(\.id) == current.spaces.map(\.id) else {
++                throw NSError(domain: "Spaces changed during native navigation", code: 1)
++            }
++        }
++        guard let begin = AeroGridCreateSpaceSwipe(point, direction, false),
++              let end = AeroGridCreateSpaceSwipe(point, direction, true) else {
++            throw NSError(domain: "Cannot post native space switch", code: 1)
++        }
++        begin.post(tap: .cgSessionEventTap)
++        end.post(tap: .cgSessionEventTap)
 +        var changed = false
 +        for _ in 0..<30 {
 +            try await Task.sleep(for: .milliseconds(30))
@@ -1478,7 +1574,7 @@ index 5e10321..7a716b8 100644
  
      for window in MacWindow.allWindows {
 diff --git a/Sources/AppBundle/normalizeLayoutReason.swift b/Sources/AppBundle/normalizeLayoutReason.swift
-index 3069eff..8870645 100644
+index 3069eff..a78bc78 100644
 --- a/Sources/AppBundle/normalizeLayoutReason.swift
 +++ b/Sources/AppBundle/normalizeLayoutReason.swift
 @@ -1,3 +1,5 @@
@@ -1527,7 +1623,7 @@ index 3069eff..8870645 100644
                          window.layoutReason = .macos(prevParentKind: parent.kind)
                          window.bind(to: workspace.macOsNativeFullscreenWindowsContainer, adaptiveWeight: WEIGHT_DOESNT_MATTER, index: INDEX_BIND_LAST)
                      case isMacosMinimized:
-@@ -44,7 +60,21 @@ private func _normalizeLayoutReason(workspace: Workspace, windows: [Window]) asy
+@@ -44,7 +60,22 @@ private func _normalizeLayoutReason(workspace: Workspace, windows: [Window]) asy
                  }
              case .macos(let prevParentKind):
                  if !isMacosFullscreen && !isMacosMinimized && !isMacosWindowOfHiddenApp {
@@ -1538,6 +1634,7 @@ index 3069eff..8870645 100644
 +                                continue
 +                            case .normal:
 +                                gridFullscreenUnknownTracker.clear(windowID: window.windowId)
++                                if gridApplyFullscreenExit(window, home: workspace) { continue }
 +                            case .unknown:
 +                                if !gridFullscreenUnknownTracker.shouldExit(windowID: window.windowId, now: now) {
 +                                    continue
@@ -1549,7 +1646,7 @@ index 3069eff..8870645 100644
                  }
          }
      }
-@@ -70,4 +100,5 @@ func exitMacOsNativeUnconventionalState(
+@@ -70,4 +101,5 @@ func exitMacOsNativeUnconventionalState(
          case .macosMinimizedWindowsContainer, .macosFullscreenWindowsContainer, .macosHiddenAppsWindowsContainer: // wtf case, should never be possible. But If encounter it, let's just re-layout window
              try await window.relayoutWindow(on: workspace, cm)
      }
@@ -2166,10 +2263,10 @@ index 0000000..ac1db6e
 +}
 diff --git a/Sources/AppBundleTests/GridFullscreenExitTest.swift b/Sources/AppBundleTests/GridFullscreenExitTest.swift
 new file mode 100644
-index 0000000..f9eb601
+index 0000000..87c2787
 --- /dev/null
 +++ b/Sources/AppBundleTests/GridFullscreenExitTest.swift
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,231 @@
 +@testable import AppBundle
 +import XCTest
 +
@@ -2178,6 +2275,56 @@ index 0000000..f9eb601
 +    override func setUp() async throws {
 +        setUpWorkspacesForTests()
 +        gridFullscreenUnknownTracker = GridFullscreenUnknownTracker()
++        gridFullscreenExits = [:]
++    }
++
++    func testExitPlanRequiresExactBootUniqueOwnersAndVerifiedNormalSpace() {
++        let plan = GridFullscreenExit(window: GridMoveIdentity(id: 7, pid: 12, boot: "current"), source: "home",
++                                      destination: "grid-exit-" + String(repeating: "a", count: 32), displayID: "external")
++        XCTAssertNil(GridFullscreenExit.validated([plan], boot: "old"))
++        XCTAssertNil(GridFullscreenExit.validated([plan, plan], boot: "current"))
++        XCTAssertNotNil(GridFullscreenExit.validated([plan], boot: "current"))
++        let displays = [GridNativeDisplay(id: "laptop", current: 1, spaces: [(1, 0)]),
++                        GridNativeDisplay(id: "external", current: 2, spaces: [(2, 0), (3, 4)])]
++        XCTAssertTrue(plan.matchesNormalSpace(displays, spaces: [2]))
++        XCTAssertFalse(plan.matchesNormalSpace(displays, spaces: [3]))
++        XCTAssertFalse(plan.matchesNormalSpace(displays, spaces: [1]))
++        XCTAssertFalse(plan.matchesNormalSpace(displays, spaces: [1, 2]))
++        XCTAssertFalse(plan.matchesNormalSpace(nil, spaces: nil))
++    }
++
++    func testEditedExitBindsOnceAndLeavesSiblingTreeUntouched() throws {
++        let home = Workspace.get(byName: "home")
++        let sibling = TestWindow.new(id: 8, parent: home.rootTilingContainer)
++        let exiting = TestWindow.new(id: 9, parent: home.macOsNativeFullscreenWindowsContainer)
++        exiting.layoutReason = .macos(prevParentKind: .tilingContainer)
++        let plan = GridFullscreenExit(window: GridMoveIdentity(id: 9, pid: exiting.app.pid, boot: "current"), source: "home",
++                                      destination: "grid-exit-" + String(repeating: "b", count: 32), displayID: "external")
++        let previous = mainMonitorInfo.activeWorkspace
++        defer { _ = mainMonitorInfo.setActiveWorkspace(previous) }
++        XCTAssertTrue(plan.apply(to: exiting, in: home, monitor: mainMonitorInfo))
++        XCTAssertEqual(mainMonitorInfo.activeWorkspace.name, plan.destination)
++        XCTAssertTrue(exiting.parent === mainMonitorInfo.activeWorkspace.rootTilingContainer)
++        XCTAssertEqual(exiting.layoutReason, .standard)
++        XCTAssertTrue(sibling.parent === home.rootTilingContainer)
++        XCTAssertFalse(plan.apply(to: exiting, in: home, monitor: mainMonitorInfo))
++    }
++
++    func testExitCannotClaimAnOccupiedDestinationOrAReusedWindowNumber() {
++        let home = Workspace.get(byName: "home")
++        let exiting = TestWindow.new(id: 4, parent: home.macOsNativeFullscreenWindowsContainer)
++        exiting.layoutReason = .macos(prevParentKind: .floatingWindowsContainer)
++        let name = "grid-exit-" + String(repeating: "c", count: 32)
++        func plan(pid: Int32) -> GridFullscreenExit {
++            GridFullscreenExit(window: GridMoveIdentity(id: 4, pid: pid, boot: "current"), source: "home",
++                               destination: name, displayID: "external")
++        }
++        XCTAssertFalse(plan(pid: exiting.app.pid + 1).apply(to: exiting, in: home, monitor: mainMonitorInfo))
++        let target = Workspace.get(byName: name)
++        _ = TestWindow.new(id: 5, parent: target.rootTilingContainer)
++        XCTAssertFalse(plan(pid: exiting.app.pid).apply(to: exiting, in: home, monitor: mainMonitorInfo))
++        XCTAssertTrue(exiting.parent === home.macOsNativeFullscreenWindowsContainer)
++        XCTAssertFalse(target.isVisible)
 +    }
 +
 +    private func checkExit(bundleIdentifier: String, nativeSpace: GridNativeSpaceKind, remains: Bool) async throws {
@@ -2416,13 +2563,14 @@ index 0000000..68df680
 +}
 diff --git a/Sources/AppBundleTests/command/GridLayoutCommandTest.swift b/Sources/AppBundleTests/command/GridLayoutCommandTest.swift
 new file mode 100644
-index 0000000..1cb1709
+index 0000000..e33e656
 --- /dev/null
 +++ b/Sources/AppBundleTests/command/GridLayoutCommandTest.swift
-@@ -0,0 +1,971 @@
+@@ -0,0 +1,981 @@
 +@testable import AppBundle
 +import Common
 +import CoreGraphics
++import PrivateApi
 +import XCTest
 +
 +private final class GridStatusTestApp: AbstractApp {
@@ -2440,6 +2588,15 @@ index 0000000..1cb1709
 +}
 +
 +@MainActor final class GridLayoutCommandTest: XCTestCase {
++    func testDockSwipeTargetsBothPhasesAtTheRequestedDisplayWithoutPosting() throws {
++        for point in [CGPoint(x: 2560, y: 720), CGPoint(x: -860, y: 1993)] {
++            for ended in [false, true] {
++                let event = try XCTUnwrap(AeroGridCreateSpaceSwipe(point, 1, ended))
++                XCTAssertEqual(event.location, point)
++                XCTAssertEqual(event.getIntegerValueField(try XCTUnwrap(CGEventField(rawValue: 132))), ended ? 4 : 1)
++            }
++        }
++    }
 +    override func setUp() async throws { setUpWorkspacesForTests() }
 +    private func execute(_ args: [String]) async -> CmdIoImpl {
 +        let io = CmdIoImpl(stdin: .emptyStdin)
@@ -3561,7 +3718,7 @@ delta 19
 acmWFwo8ZA`pl6^P?B^H|?BO4x#03B}oCN9s
 
 diff --git a/Sources/PrivateApi/include/private.h b/Sources/PrivateApi/include/private.h
-index 7c84de1..6b7b662 100644
+index 7c84de1..7006b1a 100644
 --- a/Sources/PrivateApi/include/private.h
 +++ b/Sources/PrivateApi/include/private.h
 @@ -24,5 +24,8 @@
@@ -3570,14 +3727,14 @@ index 7c84de1..6b7b662 100644
  AXError _AXUIElementGetWindow(AXUIElementRef element, uint32_t *identifier);
 +CFArrayRef _Nullable AeroGridCopyDisplaySpaces(void) CF_RETURNS_RETAINED;
 +CFArrayRef _Nullable AeroGridCopyWindowSpaces(uint32_t window) CF_RETURNS_RETAINED;
-+bool AeroGridPostSpaceSwipe(CGPoint point, int direction);
++CGEventRef _Nullable AeroGridCreateSpaceSwipe(CGPoint point, int direction, bool ended) CF_RETURNS_RETAINED;
  
  #endif
 diff --git a/Sources/PrivateApi/include/private.m b/Sources/PrivateApi/include/private.m
-index 6b88639..5453b8a 100644
+index 6b88639..3fd996c 100644
 --- a/Sources/PrivateApi/include/private.m
 +++ b/Sources/PrivateApi/include/private.m
-@@ -1,2 +1,43 @@
+@@ -1,2 +1,41 @@
  // This file exists purely because xcode doesn't like header only targets, SPM is fine with them
  #import "private.h"
 +#import <dlfcn.h>
@@ -3604,20 +3761,18 @@ index 6b88639..5453b8a 100644
 +    CFRelease(windows); CFRelease(number);
 +    return spaces;
 +}
-+bool AeroGridPostSpaceSwipe(CGPoint point, int direction) {
++CGEventRef AeroGridCreateSpaceSwipe(CGPoint point, int direction, bool ended) {
 +    // Dock swipe event fields documented by InstantSpaceSwitcher/yabai. No scripting addition.
 +    CGEventRef event = CGEventCreate(NULL);
-+    if (!event) return false;
-+    CGWarpMouseCursorPosition(point);
++    if (!event) return NULL;
 +    CGEventSetIntegerValueField(event, (CGEventField)55, 30);
 +    CGEventSetIntegerValueField(event, (CGEventField)110, 23);
 +    CGEventSetIntegerValueField(event, (CGEventField)123, 1);
 +    CGEventSetDoubleValueField(event, (CGEventField)124, direction);
 +    CGEventSetDoubleValueField(event, (CGEventField)129, direction * 9999.0);
-+    CGEventSetIntegerValueField(event, (CGEventField)132, 1);
-+    CGEventPost(kCGSessionEventTap, event);
-+    CGEventSetIntegerValueField(event, (CGEventField)132, 4);
-+    CGEventPost(kCGSessionEventTap, event);
-+    CFRelease(event);
-+    return true;
++    CGEventSetIntegerValueField(event, (CGEventField)132, ended ? 4 : 1);
++    // A newly created event inherits the pointer's location, which may still
++    // be on the screen containing the organizer. Dock reads both phases.
++    CGEventSetLocation(event, point);
++    return event;
 +}

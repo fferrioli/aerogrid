@@ -6,6 +6,56 @@ final class GridFullscreenExitTest: XCTestCase {
     override func setUp() async throws {
         setUpWorkspacesForTests()
         gridFullscreenUnknownTracker = GridFullscreenUnknownTracker()
+        gridFullscreenExits = [:]
+    }
+
+    func testExitPlanRequiresExactBootUniqueOwnersAndVerifiedNormalSpace() {
+        let plan = GridFullscreenExit(window: GridMoveIdentity(id: 7, pid: 12, boot: "current"), source: "home",
+                                      destination: "grid-exit-" + String(repeating: "a", count: 32), displayID: "external")
+        XCTAssertNil(GridFullscreenExit.validated([plan], boot: "old"))
+        XCTAssertNil(GridFullscreenExit.validated([plan, plan], boot: "current"))
+        XCTAssertNotNil(GridFullscreenExit.validated([plan], boot: "current"))
+        let displays = [GridNativeDisplay(id: "laptop", current: 1, spaces: [(1, 0)]),
+                        GridNativeDisplay(id: "external", current: 2, spaces: [(2, 0), (3, 4)])]
+        XCTAssertTrue(plan.matchesNormalSpace(displays, spaces: [2]))
+        XCTAssertFalse(plan.matchesNormalSpace(displays, spaces: [3]))
+        XCTAssertFalse(plan.matchesNormalSpace(displays, spaces: [1]))
+        XCTAssertFalse(plan.matchesNormalSpace(displays, spaces: [1, 2]))
+        XCTAssertFalse(plan.matchesNormalSpace(nil, spaces: nil))
+    }
+
+    func testEditedExitBindsOnceAndLeavesSiblingTreeUntouched() throws {
+        let home = Workspace.get(byName: "home")
+        let sibling = TestWindow.new(id: 8, parent: home.rootTilingContainer)
+        let exiting = TestWindow.new(id: 9, parent: home.macOsNativeFullscreenWindowsContainer)
+        exiting.layoutReason = .macos(prevParentKind: .tilingContainer)
+        let plan = GridFullscreenExit(window: GridMoveIdentity(id: 9, pid: exiting.app.pid, boot: "current"), source: "home",
+                                      destination: "grid-exit-" + String(repeating: "b", count: 32), displayID: "external")
+        let previous = mainMonitorInfo.activeWorkspace
+        defer { _ = mainMonitorInfo.setActiveWorkspace(previous) }
+        XCTAssertTrue(plan.apply(to: exiting, in: home, monitor: mainMonitorInfo))
+        XCTAssertEqual(mainMonitorInfo.activeWorkspace.name, plan.destination)
+        XCTAssertTrue(exiting.parent === mainMonitorInfo.activeWorkspace.rootTilingContainer)
+        XCTAssertEqual(exiting.layoutReason, .standard)
+        XCTAssertTrue(sibling.parent === home.rootTilingContainer)
+        XCTAssertFalse(plan.apply(to: exiting, in: home, monitor: mainMonitorInfo))
+    }
+
+    func testExitCannotClaimAnOccupiedDestinationOrAReusedWindowNumber() {
+        let home = Workspace.get(byName: "home")
+        let exiting = TestWindow.new(id: 4, parent: home.macOsNativeFullscreenWindowsContainer)
+        exiting.layoutReason = .macos(prevParentKind: .floatingWindowsContainer)
+        let name = "grid-exit-" + String(repeating: "c", count: 32)
+        func plan(pid: Int32) -> GridFullscreenExit {
+            GridFullscreenExit(window: GridMoveIdentity(id: 4, pid: pid, boot: "current"), source: "home",
+                               destination: name, displayID: "external")
+        }
+        XCTAssertFalse(plan(pid: exiting.app.pid + 1).apply(to: exiting, in: home, monitor: mainMonitorInfo))
+        let target = Workspace.get(byName: name)
+        _ = TestWindow.new(id: 5, parent: target.rootTilingContainer)
+        XCTAssertFalse(plan(pid: exiting.app.pid).apply(to: exiting, in: home, monitor: mainMonitorInfo))
+        XCTAssertTrue(exiting.parent === home.macOsNativeFullscreenWindowsContainer)
+        XCTAssertFalse(target.isVisible)
     }
 
     private func checkExit(bundleIdentifier: String, nativeSpace: GridNativeSpaceKind, remains: Bool) async throws {
