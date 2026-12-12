@@ -6,7 +6,6 @@ final class GestureInput {
     var configuration: Configuration
     var onContact: ((ContactGestureEvent) -> Void)?
     var onSwipe: ((RecognizedSwipe) -> Void)?
-    var onDiagnostic: ((String) -> Void)?
     var onTapDisabled: (() -> Void)?
     var onPacket: (([String:Any]) -> Void)?
     var target: (() -> String?)?
@@ -36,11 +35,10 @@ final class GestureInput {
                 guard let info else { return Unmanaged.passUnretained(event) }
                 return Unmanaged<GestureInput>.fromOpaque(info).takeUnretainedValue().handle(type, event)
             }, userInfo: Unmanaged.passUnretained(self).toOpaque())
-        guard let tap else { onDiagnostic?("Revisá Accesibilidad y elegí Recuperar."); return false }
+        guard let tap else { return false }
         source = CFMachPortCreateRunLoopSource(nil, tap, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
-        onDiagnostic?("Deslizá los dedos para probar un gesto")
         return true
     }
     func stop() {

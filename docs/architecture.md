@@ -21,6 +21,12 @@ For a stable desktop, committing a gesture captures only the departing and arriv
 
 Navigation uses space rectangles and remembered entry positions. It skips geometric holes, retains deliberately created empty destinations, and excludes a destination already visible on another display. Each display keeps an independent cursor. Coordinated moves stop at blocked edges rather than wrapping.
 
+## Settings and gesture trials
+
+The settings window owns a single configuration draft across pages. Saving goes through the existing configuration operation. Changes to preview consent, hover behavior, login and local diagnostics keep their immediate lifetimes. Gesture tabs group the existing bindings by finger count and modifier mask. The editor maps physical motion to the recognizer's direction once, including inversion, and rejects occupied combinations and stale replacements.
+
+During a trial only the input recognizer receives the draft. The controller routes contact steps to the settings readout and suppresses both navigation commits and single-swipe actions. Changing the trial configuration resets pending contacts. Finishing a trial, leaving Gestos, resigning the key window, pausing, locking, losing input or saving restores the stored input configuration and invalidates queued callbacks.
+
 ## Organization and recovery
 
 Stable space identifiers are independent of display labels and backend workspace names. The map stores board-local geometry, footprints, display ownership, layouts, normal/fullscreen targets, adaptation families, and bounded Undo history. Titles default to the current apps. Custom names pin normal cards and survive setup round trips. Search matches the live inventory across display boards. The query and selection stay in memory. Opening a result revalidates ownership before switching and again before focusing.

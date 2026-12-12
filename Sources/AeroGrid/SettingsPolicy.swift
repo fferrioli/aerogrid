@@ -1,7 +1,7 @@
 import GridCore
 
 enum SettingsPage: String, CaseIterable {
-    case general, spaces, gestures, advanced
+    case general, spaces, gestures, advanced, guide
 
     var title: String {
         switch self {
@@ -9,6 +9,17 @@ enum SettingsPage: String, CaseIterable {
         case .spaces: "Espacios"
         case .gestures: "Gestos"
         case .advanced: "Avanzado"
+        case .guide: "Guía rápida"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .general: "Inicio, permisos y estado de AeroGrid."
+        case .spaces: "Personalizá el mapa y elegí qué pantalla controla cada gesto."
+        case .gestures: "Elegí una combinación y asigná una acción a cada dirección."
+        case .advanced: "Administrá tu configuración y los registros de esta Mac."
+        case .guide: "Atajos y formas de organizar las ventanas desde el mapa."
         }
     }
 
@@ -18,6 +29,7 @@ enum SettingsPage: String, CaseIterable {
         case .spaces: "rectangle.3.group"
         case .gestures: "hand.draw"
         case .advanced: "slider.horizontal.3"
+        case .guide: "book.closed"
         }
     }
 }
@@ -30,8 +42,8 @@ enum GestureOptions {
         case "overview": "Abrir mapa"
         case "next-window": "Ventana siguiente"
         case "previous-window": "Ventana anterior"
-        case "next-grid": "Mapa siguiente"
-        case "previous-grid": "Mapa anterior"
+        case "next-grid": "Espacio siguiente"
+        case "previous-grid": "Espacio anterior"
         default: "Sin asignar"
         }
     }
@@ -50,14 +62,14 @@ enum GestureOptions {
         }
     }
 
-    static func available(in bindings: [GestureBinding]) -> GestureBinding? {
+    static func available(in bindings: [GestureBinding], preferring chord: GestureChord? = nil) -> GestureBinding? {
         let used = Set(bindings.map(\.id))
-        for mask in [4, 0, 1, 2, 8] + (0...15).filter({ $0.nonzeroBitCount > 1 }) {
-            for fingers in [4, 3] {
-                for direction in Direction.allCases {
-                    let option = GestureBinding(fingers: fingers, modifiers: mask, direction: direction, action: "overview")
-                    if !used.contains(option.id) { return option }
-                }
+        let masks = [4, 0, 1, 2, 8] + (0...15).filter { $0.nonzeroBitCount > 1 }
+        let tabs = masks.flatMap { [GestureChord(fingers: 4, modifiers: $0), GestureChord(modifiers: $0)] }
+        for chord in (chord.map { [$0] } ?? []) + tabs {
+            for direction in Direction.allCases {
+                let option = GestureBinding(fingers: chord.fingers, modifiers: chord.modifiers, direction: direction, action: "overview")
+                if !used.contains(option.id) { return option }
             }
         }
         return nil
@@ -66,7 +78,7 @@ enum GestureOptions {
     static func issue(_ draft: Configuration) -> String? {
         var seen = Set<String>()
         for binding in draft.bindings where !seen.insert(binding.id).inserted {
-            return "Gesto repetido · \(binding.fingers) dedos · \(modifier(binding.modifiers)) · \(direction(binding.direction))"
+            return "Gesto repetido · \(binding.fingers) dedos · \(modifier(binding.modifiers)) · \(direction(binding.direction.mapping(inverted: draft.invert)))"
         }
         let displays = draft.displayAssignments.values
         if Set(displays).count != displays.count { return "Cada pantalla se puede asignar una sola vez." }

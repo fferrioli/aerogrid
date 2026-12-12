@@ -50,7 +50,11 @@ The map grows from the spaces you use. Intentional gaps preserve your columns; n
 
 ## 🖐️ Gestures
 
-These are the default bindings. Settings lets you change finger counts, directions, modifiers, scope, and display targeting.
+Open **Ajustes → Gestos** to choose a finger count and modifier combination. Each row shows the physical swipe and its action, including reversed directions. Click a row to change its action or scope, edit the combination, or remove it. **Nuevo gesto** suggests an unused combination.
+
+**Probar gestos** tries your draft without moving AeroGrid spaces or windows. The header shows the recognized motion and target. Leave the page or click **Finalizar prueba** to resume the saved gestures. Use **Guardar** (⌘S) to apply a draft or **Revertir** to discard it. **Restablecer gestos** resets just the gesture controls in the draft.
+
+The default bindings are listed below. Choose the active display under **Ajustes → Espacios**. **Guía rápida** lists map shortcuts and window controls.
 
 | Gesture | Result |
 |---|---|
@@ -119,7 +123,7 @@ With multiple displays, click a screen name in **Tus espacios** or press ⌘1 th
 
 In **Tus espacios**, a fullscreen window appears on its physical display even if the rest of its workspace is elsewhere. Long gaps collapse to a **+** without moving saved spaces. The arrow keys preview the next card and Return opens it. Click **Eliminar** on an empty card or select it with the arrows and press Delete. ⌘Z undoes the last change.
 
-For optional window images, click the eye in **Tus espacios → Activar vistas previas…** or use **Ajustes → Espacios → Mostrar vistas previas de las ventanas**. Allow **AeroGrid** in System Settings → Privacy & Security → Screen & System Audio Recording. Reopen AeroGrid if macOS asks. Only AeroGrid needs this optional permission. Use **Volver a comprobar** after granting access or **Mostrar solo íconos** to turn previews off immediately.
+For optional window images, click the eye in **Tus espacios → Activar vistas previas…** or use **Ajustes → Espacios → Mostrar el contenido de las ventanas**. Allow **AeroGrid** in System Settings → Privacy & Security → Screen & System Audio Recording. Reopen AeroGrid if macOS asks. Only AeroGrid needs this optional permission. Use **Volver a comprobar** after granting access or **Mostrar solo íconos** to turn previews off immediately.
 
 Snapshots load when opening the map or holding a navigation gesture. The map and gesture panel reuse small images in memory for up to 15 seconds from capture. Turn off **Reutilizar miniaturas durante 15 segundos** in **Ajustes → Espacios** to discard them when the panel closes. Enlarged search images are never cached. No audio is captured. Use **Actualizar vistas previas** in the eye menu to refresh them. Search shows a larger snapshot of the selected result.
 

@@ -120,7 +120,7 @@ public struct DisplayBoards: Equatable {
 }
 
 extension Configuration {
-    func role(of display: Display) -> String {
+    package func role(of display: Display) -> String {
         displayAssignments.first { $0.value == display.id }?.key ?? (display.builtin ? "builtin" : "external")
     }
 }

@@ -14,7 +14,7 @@ final class AppModel: ObservableObject {
     private var removalGeneration = 0
     @Published private(set) var setups: [Setup] = []
     @Published private(set) var missingBundleIDs: [String] = []
-    @Published var gestureMessage = "Deslizá los dedos para probar un gesto"
+    @Published private(set) var gestureReading: GestureReading?
     @Published private(set) var paused = false { didSet { if paused { input.reset() } } }
     @Published private(set) var pauseChanging = false
     private var gate = ReconciliationGate()
@@ -27,7 +27,14 @@ final class AppModel: ObservableObject {
     private var backendLaunchPolicy = BackendLaunchPolicy()
     private var shuttingDown = false
     private var leavingBackendRunning = false
-    @Published var testingGestures = false { didSet { if testingGestures { input.reset() } } }
+    @Published var testingGestures = false {
+        didSet {
+            guard oldValue != testingGestures else { return }
+            if !testingGestures { input.configuration = configuration }
+            gestureReading = nil
+            input.reset()
+        }
+    }
     @Published private(set) var recordingLocalDiagnostics: Bool
     @Published var recordingGesturePackets = false {
         didSet {
@@ -38,7 +45,9 @@ final class AppModel: ObservableObject {
             } else if oldValue { gesturePackets.setEnabled(false, discardPending: !recordingLocalDiagnostics) }
         }
     }
-    @Published var inputReady = false
+    @Published var inputReady = false {
+        didSet { if !inputReady && testingGestures { testingGestures = false } }
+    }
     @Published var backendReady = false
     @Published var moveMode = false
     @Published var overviewVisible = false
@@ -132,12 +141,14 @@ final class AppModel: ObservableObject {
         }
         input = GestureInput(configuration: config)
         try store.save(config, name: "config.json")
-        input.target = { [weak self] in self?.targetDisplay() }
+        input.target = { [weak self] in
+            guard let self else { return nil }
+            return self.targetDisplay(using: self.input.configuration.targeting)
+        }
         input.shouldSuppressScroll = { [weak self] in
             guard let self else { return false }
             return !self.paused && !self.pauseChanging && !self.testingGestures && self.backendReady && !self.organizingDrag && !self.editingOrganization && !self.organizationMenuOpen
         }
-        input.onDiagnostic = { [weak self] in self?.gestureMessage = $0 }
         input.onTapDisabled = { [weak self] in self?.diagnostics.event("input-tap", ["event": "disabled"], repeating: "input-tap-disabled") }
         input.onSwipe = { [weak self] swipe in self?.handle(swipe) }
         input.onContact = { [weak self] event in self?.handleContact(event) }
@@ -233,8 +244,9 @@ final class AppModel: ObservableObject {
             refresh()
         }
     }
-    func targetDisplay() -> String? {
-        if configuration.targeting == .focused { return desktop?.displays.first { $0.monitor == desktop?.focusedMonitor }?.id }
+    func targetDisplay() -> String? { targetDisplay(using: configuration.targeting) }
+    private func targetDisplay(using targeting: Targeting) -> String? {
+        if targeting == .focused { return desktop?.displays.first { $0.monitor == desktop?.focusedMonitor }?.id }
         let point = NSEvent.mouseLocation
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }),
               let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
@@ -472,6 +484,7 @@ final class AppModel: ObservableObject {
     func saveProfile() { let id = targetDisplay(); perform("saveProfile", display: id) { try $0.saveProfile(displayID: id) } }
     func apply(_ config: Configuration, completion: ((Error?) -> Void)? = nil) {
         guard !pauseChanging else { completion?(GridError.unavailable("Esperá a que termine la pausa.")); return }
+        if testingGestures { testingGestures = false }
         let shouldRefresh = !paused
         perform("applyConfiguration", feedback:false,control:true,completion:completion) { engine in
             try engine.updateConfiguration(config)
@@ -500,6 +513,7 @@ final class AppModel: ObservableObject {
         reconciliationOpen.value = gate.isOpen(at: now)
         if previous != gate.reason || reopened { diagnostics.event("gate", ["state": gate.reason ?? "open"]) }
         if wasOpen && !gate.isOpen(at: now) {
+            if testingGestures { testingGestures = false }
             // Like a topology change: no gesture, drag or organizer survives into a locked or dark session.
             input.reset(); handleContact(.cancelled); deferredContacts.removeAll()
             endDrag(); closeOverview?(true)
@@ -607,15 +621,28 @@ final class AppModel: ObservableObject {
         }
         return nil
     }
+    /// The event tap can try the unsaved draft, but only the settings view
+    /// receives those events. Neither the engine nor the store sees the draft.
+    func testGestures(using draft: Configuration) {
+        guard !paused, !pauseChanging, inputReady else { return }
+        if !testingGestures {
+            input.configuration = draft
+            testingGestures = true
+        } else if input.configuration != draft {
+            input.configuration = draft
+            gestureReading = nil
+            input.reset()
+        }
+    }
+
+    var gestureInputConfiguration: Configuration { input.configuration }
+
     private func handle(_ swipe: RecognizedSwipe) {
+        guard !testingGestures else { return }
         let binding = configuration.bindings.first {
             $0.fingers == swipe.fingers && $0.modifiers == swipe.modifiers && $0.direction == swipe.direction
         }
-        let displayName = desktop?.displays.first { $0.id == swipe.displayID }?.name
-            ?? "Pantalla activa"
-        let action = binding.map { GestureOptions.name($0.action) } ?? "Sin asignar"
-        if gestureSelection == nil { gestureMessage = "\(swipe.fingers) dedos · \(GestureOptions.modifier(swipe.modifiers)) · \(GestureOptions.direction(swipe.direction)) · \(displayName) · \(action)" }
-        guard !paused, !pauseChanging, !testingGestures, backendReady, organizerSearch == nil, !editingOrganization, !organizingDrag, !organizationMenuOpen, let binding else { return }
+        guard !paused, !pauseChanging, backendReady, organizerSearch == nil, !editingOrganization, !organizingDrag, !organizationMenuOpen, let binding else { return }
         switch binding.action {
         case "navigate": break // Contact sessions preview now and commit on explicit lift.
         case "next-grid": selectGrid(offset: 1, displayID: swipe.displayID)
@@ -627,6 +654,15 @@ final class AppModel: ObservableObject {
         }
     }
     func handleContact(_ event: ContactGestureEvent) {
+        if testingGestures {
+            switch event {
+            case .step(let swipe):
+                gestureReading = GestureReading(swipe, inverted: input.configuration.invert)
+                return
+            case .ended: return
+            case .cancelled: break
+            }
+        }
         if committingGesture {
             if case .cancelled = event {
                 // Discard only the interrupted contact; completed gestures already queued survive.
@@ -681,7 +717,6 @@ final class AppModel: ObservableObject {
                 }
                 keyboardSelection = nil
                 gestureSelection = selection
-                gestureMessage = moved ? "Selección pendiente · soltá para abrir" : "Borde del mapa · soltá o volvé al origen"
                 scheduleNavigationHUD()
             } catch {
                 diagnostics.event("gesture-navigation", ["event": "selection-failed", "outcome": DiagnosticAction.outcome(error)], repeating: "gesture-selection-failed")
