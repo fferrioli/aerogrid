@@ -156,7 +156,7 @@ struct GridFullscreenUnknownTracker {
 }
 
 @MainActor func gridNativeActivate(_ workspace: Workspace, selected: Window? = nil, normal: Bool = false,
-                                   targetMonitor: MonitorInfo? = nil, preferDirectFullscreenFocus: Bool = false) async throws {
+                                   targetMonitor: MonitorInfo? = nil, preferDirectFocus: Bool = false) async throws {
     if isUnitTest { return }
     guard let displays = nativeDisplays(), !displays.isEmpty else { throw NSError(domain: "Native Spaces API unavailable", code: 1) }
     let monitor = targetMonitor ?? workspace.workspaceMonitor
@@ -169,21 +169,21 @@ struct GridFullscreenUnknownTracker {
     if display.spaces.first(where: { $0.id == display.current })?.type == 0 { gridDesktopSpaces[display.id] = display.current }
     let candidate = normal ? nil : (selected ?? gridActivationWindow(workspace))
     let fullscreen = candidate.flatMap { w in workspace.macOsNativeFullscreenWindowsContainer.children.contains(w) ? w : nil }
-    var destination: UInt64?
-    if let fullscreen {
-        let spaces = AeroGridCopyWindowSpaces(fullscreen.windowId) as? [NSNumber] ?? []
-        destination = spaces.map(\.uint64Value).first { id in display.spaces.contains { $0.id == id && $0.type == 4 } }
+    let windowSpaces = (fullscreen ?? selected).flatMap { gridWindowSpaceIDs($0.windowId) } ?? []
+    let destination: UInt64?
+    if fullscreen != nil {
+        destination = windowSpaces.first { id in display.spaces.contains { $0.id == id && $0.type == 4 } }
     } else {
         // An explicit normal target may live on a different desktop from the last cached one.
-        let spaces = selected.map { AeroGridCopyWindowSpaces($0.windowId) as? [NSNumber] ?? [] } ?? []
-        destination = spaces.map(\.uint64Value).first { id in display.spaces.contains { $0.id == id && $0.type == 0 } }
+        destination = windowSpaces.first { id in display.spaces.contains { $0.id == id && $0.type == 0 } }
             ?? gridDesktopSpaces[display.id].flatMap { id in display.spaces.contains { $0.id == id && $0.type == 0 } ? id : nil }
             ?? display.spaces.first(where: { $0.type == 0 })?.id
     }
     guard let destination else { throw NSError(domain: "Native fullscreen target isn't available on this display", code: 1) }
-    if preferDirectFullscreenFocus, monitorInfos.count == 1, let fullscreen = fullscreen as? MacWindow,
-       gridHasInterveningSpace(display, destination: destination),
-       try await gridTryDirectFullscreenFocus(fullscreen, displayID: display.id, destination: destination) {
+    if preferDirectFocus, let window = selected as? MacWindow,
+       gridCanFocusTarget(display, destination: destination, windowSpaces: windowSpaces,
+                          monitorCount: monitorInfos.count, nativeDisplayCount: displays.count),
+       try await gridTryDirectFocus(window, displayID: display.id, destination: destination) {
         return
     }
     try await gridNativeSwitch(display: display, destination: destination, monitor: monitor)
@@ -195,7 +195,19 @@ func gridHasInterveningSpace(_ display: GridNativeDisplay, destination: UInt64) 
     return abs(end - start) > 1
 }
 
-@MainActor private func gridTryDirectFullscreenFocus(_ window: MacWindow, displayID: String, destination: UInt64) async throws -> Bool {
+/// An explicit target can bypass intermediate Spaces, including the return to a
+/// normal window. Never raise a parked window belonging to a different monitor.
+func gridCanFocusTarget(_ display: GridNativeDisplay, destination: UInt64, windowSpaces: [UInt64],
+                        monitorCount: Int, nativeDisplayCount: Int) -> Bool {
+    guard monitorCount == nativeDisplayCount, display.current != destination,
+          windowSpaces == [destination],
+          let source = display.spaces.first(where: { $0.id == display.current }),
+          let target = display.spaces.first(where: { $0.id == destination }) else { return false }
+    if target.type == 0 { return source.type == 4 }
+    return target.type == 4 && (monitorCount > 1 || gridHasInterveningSpace(display, destination: destination))
+}
+
+@MainActor private func gridTryDirectFocus(_ window: MacWindow, displayID: String, destination: UInt64) async throws -> Bool {
     // Activation can select another window of the same app or leave the current Space unchanged.
     let focusJob = window.macAppUnsafe.nativeFocus(window.windowId)
     defer { focusJob?.cancel() }

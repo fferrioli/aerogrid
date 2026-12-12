@@ -9,7 +9,7 @@ The layout fork adds one versioned `grid-layout` command and preserves normal la
 
 Native Space discovery uses optional SkyLight read APIs (also documented in Hammerspoon's `hs.spaces` implementation). Native switches post Dock swipe events using the event-field technique documented by InstantSpaceSwitcher and yabai. Missing symbols and unaccepted switches return errors; no scripting addition or SIP change is required.
 
-For a tracked fullscreen window beyond an intervening Space on a single display, the owned backend first raises and activates the requested window using AeroSpace's native focus path. It verifies the exact native Space after the transition. If activation cannot reach that Space within its bounded attempt, the existing Dock swipe sequence resumes from the current Space.
+The owned backend can raise an exact window to return from fullscreen to a normal desktop, reach a fullscreen on a separate display, or skip intervening Spaces on one monitor. Direct activation requires a unique WindowServer Space for the selected window on the intended display and an independent native catalog for each monitor. It verifies the destination after settling. If activation cannot reach that Space within its bounded attempt, the Dock swipe sequence resumes from the current Space.
 
 Remembered native-fullscreen layout trees reconcile their window membership with the current workspace on snapshot and exit. Original fullscreen slots and nested ratios are preserved while closed/moved windows are removed and newly opened groups remain discoverable.
 
