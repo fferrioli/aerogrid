@@ -238,10 +238,10 @@ index 0000000..215b427
 +}
 diff --git a/Sources/AppBundle/command/impl/GridLayoutCommand.swift b/Sources/AppBundle/command/impl/GridLayoutCommand.swift
 new file mode 100644
-index 0000000..b0f1036
+index 0000000..f9b358a
 --- /dev/null
 +++ b/Sources/AppBundle/command/impl/GridLayoutCommand.swift
-@@ -0,0 +1,769 @@
+@@ -0,0 +1,770 @@
 +// AeroGrid's versioned, narrowly scoped layout snapshot extension.
 +import AppKit
 +import Common
@@ -334,6 +334,7 @@ index 0000000..b0f1036
 +}
 +
 +@MainActor func gridRetainFullscreenHome(_ window: MacWindow) {
++    gridForgetNativeFocus(window.windowId)
 +    guard !gridDebugForgets(window.windowId), let workspace = window.nodeWorkspace else { return }
 +    var floating = window.isFloating
 +    if case .macos(let previous) = window.layoutReason { floating = previous == .floatingWindowsContainer }
@@ -1508,10 +1509,10 @@ index 6645df4..06eaf0c 100644
      try? FileManager.default.removeItem(at: url)
  }
 diff --git a/Sources/AppBundle/focus.swift b/Sources/AppBundle/focus.swift
-index 875b46b..9db87f2 100644
+index 875b46b..f585c2a 100644
 --- a/Sources/AppBundle/focus.swift
 +++ b/Sources/AppBundle/focus.swift
-@@ -61,6 +61,7 @@ private struct FrozenFocus: AeroAny, Equatable, Sendable {
+@@ -61,19 +61,31 @@ private struct FrozenFocus: AeroAny, Equatable, Sendable {
  @MainActor var focus: LiveFocus { _focus.live }
  
  @MainActor func setFocus(to newFocus: LiveFocus) -> Bool {
@@ -1519,11 +1520,38 @@ index 875b46b..9db87f2 100644
      if _focus == newFocus.frozen { return true }
      let oldFocus = focus
      // Normalize mruWindow when focus away from a workspace
+     if oldFocus.workspace != newFocus.workspace {
+         oldFocus.windowOrNil?.markAsMostRecentChild()
+     }
+-
+     _focus = newFocus.frozen
+-    let status = newFocus.workspace.workspaceMonitor.setActiveWorkspace(newFocus.workspace)
+-
++    // A native fullscreen can share its logical workspace with windows
++    // parked on another monitor. Focusing it must not reveal those siblings.
++    let status = gridKeepsOtherDesktop(newFocus) || newFocus.workspace.workspaceMonitor.setActiveWorkspace(newFocus.workspace)
+     newFocus.windowOrNil?.markAsMostRecentChild()
+     return status
+ }
++
++@MainActor func gridKeepsOtherDesktop(
++    _ target: LiveFocus,
++    owned: Bool = gridOwnsBackendUI(),
++    nativeMonitor: @MainActor (Window) -> Int? = { gridNativeMonitor($0)?.monitorId_oneBased },
++) -> Bool {
++    guard owned, let window = target.windowOrNil, window.parent is MacosFullscreenWindowsContainer,
++          !target.workspace.isVisible, let physical = nativeMonitor(window),
++          let home = target.workspace.workspaceMonitor.monitorId_oneBased else { return false }
++    return physical != home
++}
+ extension Window {
+     @MainActor func focusWindow() -> Bool {
+         if let focus = toLiveFocusOrNil() {
 diff --git a/Sources/AppBundle/focusCache.swift b/Sources/AppBundle/focusCache.swift
-index d70519e..697e3db 100644
+index d70519e..672ebdd 100644
 --- a/Sources/AppBundle/focusCache.swift
 +++ b/Sources/AppBundle/focusCache.swift
-@@ -3,13 +3,16 @@
+@@ -3,13 +3,22 @@
  /// The data should flow (from nativeFocused to focused) and
  ///                      (from nativeFocused to lastKnownNativeFocusedWindowId)
  /// Alternative names: takeFocusFromMacOs, syncFocusFromMacOs
@@ -1541,6 +1569,12 @@ index d70519e..697e3db 100644
 +    if let app = nativeFocused?.app as? MacApp {
 +        app.lastNativeFocusedWindowId = nativeFocused?.windowId
 +    }
++}
++
++/// AX may re-register the very same fullscreen window while macOS still
++/// considers it focused. Its previous tree node no longer owns that focus.
++@MainActor func gridForgetNativeFocus(_ id: UInt32) {
++    if lastKnownNativeFocusedWindowId == id { lastKnownNativeFocusedWindowId = nil }
  }
 diff --git a/Sources/AppBundle/initAppBundle.swift b/Sources/AppBundle/initAppBundle.swift
 index bfc971d..3115ed7 100644
@@ -1832,7 +1866,7 @@ index 94abdf7..da2f81e 100644
                      try job.checkCancellation()
                      return $0.value.ax.containingWindowId() != nil
 diff --git a/Sources/AppBundle/tree/MacWindow.swift b/Sources/AppBundle/tree/MacWindow.swift
-index 94143ef..cc58ced 100644
+index 94143ef..d508f2f 100644
 --- a/Sources/AppBundle/tree/MacWindow.swift
 +++ b/Sources/AppBundle/tree/MacWindow.swift
 @@ -1,9 +1,18 @@
@@ -1863,7 +1897,7 @@ index 94143ef..cc58ced 100644
          try await debugWindowsIfRecording(window, .cancellable)
          if try await !restoreClosedWindowsCacheIfNeeded(newlyDetectedWindow: window) {
              await runOnWindowDetected(ifConventional: window)
-@@ -77,15 +86,22 @@ final class MacWindow: Window {
+@@ -77,15 +86,29 @@ final class MacWindow: Window {
      //                        If you are unsure, it's better to pass `false`
      @MainActor
      func garbageCollect(skipClosedWindowsCache: Bool) {
@@ -1881,13 +1915,20 @@ index 94143ef..cc58ced 100644
          let parent = unbindFromParent().parent
          let deadWindowWorkspace = parent.nodeWorkspace
          let focus = focus
++        if gridOwnsBackendUI(), parent is MacosFullscreenWindowsContainer,
++           let home = deadWindowWorkspace, !home.isVisible, focus.workspace === home {
++            // A detached native focus must not reveal a hidden sibling on AX loss.
++            let monitor = gridNativeMonitor(windowID: windowId) ?? home.workspaceMonitor
++            _ = setFocus(to: monitor.activeWorkspace.toLiveFocus())
++            return
++        }
          if let deadWindowWorkspace, deadWindowWorkspace == focus.workspace ||
 -            deadWindowWorkspace == prevFocusedWorkspace && prevFocusedWorkspaceDate.distance(to: .now) < 1
 +            !gridOwnsBackendUI() && deadWindowWorkspace == prevFocusedWorkspace && prevFocusedWorkspaceDate.distance(to: .now) < 1
          {
              switch parent.cases {
                  case .tilingContainer, .floatingWindowsContainer, .macosHiddenAppsWindowsContainer, .macosFullscreenWindowsContainer:
-@@ -103,6 +119,10 @@ final class MacWindow: Window {
+@@ -103,6 +126,10 @@ final class MacWindow: Window {
                      break
              }
          }
@@ -1898,7 +1939,17 @@ index 94143ef..cc58ced 100644
      }
  
      override func getTitle(_ cm: CancellationMode) async throws -> String { try await macApp.getAxTitle(windowId, cm) ?? "" }
-@@ -164,21 +184,14 @@ final class MacWindow: Window {
+@@ -121,6 +148,9 @@ final class MacWindow: Window {
+     // todo it's part of the window layout and should be moved to layoutRecursive.swift
+     @MainActor
+     func hideInCorner(_ corner: OptimalHideCorner) async throws {
++        // macOS hides native Spaces itself. Parking them can leak a corner
++        // frame into the exit animation when their logical home is hidden.
++        if parent is MacosFullscreenWindowsContainer && gridOwnsBackendUI() { return }
+         guard let nodeMonitor else { return }
+         // Don't accidentally override prevUnhiddenEmulationPosition in case of subsequent `hideInCorner` calls
+         if !isHiddenInCorner {
+@@ -164,21 +194,14 @@ final class MacWindow: Window {
              // Just a small optimization to avoid unnecessary AX calls for non floating windows
              // Tiling windows should be unhidden with layoutRecursive anyway
              case .floatingWindow:
@@ -1924,7 +1975,7 @@ index 94143ef..cc58ced 100644
          self.prevUnhiddenProportionalPositionInsideWorkspaceRect = nil
      }
  
-@@ -197,6 +210,27 @@ final class MacWindow: Window {
+@@ -197,6 +220,27 @@ final class MacWindow: Window {
      override func getAxRect(_ cm: CancellationMode) async throws -> Rect? {
          try await macApp.getAxRect(windowId, cm)
      }
@@ -1952,7 +2003,7 @@ index 94143ef..cc58ced 100644
  }
  
  extension Window {
-@@ -247,17 +281,16 @@ func runOnWindowDetected(ifConventional window: Window) async {
+@@ -247,17 +291,16 @@ func runOnWindowDetected(ifConventional window: Window) async {
               .macosFullscreenWindowsContainer, .macosHiddenAppsWindowsContainer:
              let layout = global_layoutForNextDetectedWindow
              global_layoutForNextDetectedWindow = nil
@@ -2342,10 +2393,10 @@ index 0000000..ac1db6e
 +}
 diff --git a/Sources/AppBundleTests/GridFullscreenExitTest.swift b/Sources/AppBundleTests/GridFullscreenExitTest.swift
 new file mode 100644
-index 0000000..6be5585
+index 0000000..aa5ac0e
 --- /dev/null
 +++ b/Sources/AppBundleTests/GridFullscreenExitTest.swift
-@@ -0,0 +1,252 @@
+@@ -0,0 +1,280 @@
 +@testable import AppBundle
 +import XCTest
 +
@@ -2376,6 +2427,34 @@ index 0000000..6be5585
 +        transition[1].spaces.append((4, 0))
 +        transition[1].current = 4
 +        XCTAssertEqual(plan.placement(transition, spaces: [2]), .incompatible)
++    }
++
++    func testNativeFocusLeavesHiddenSiblingsOnTheirOwnDesktop() throws {
++        let home = Workspace.get(byName: "hidden-home")
++        let sibling = TestWindow.new(id: 11, parent: home.rootTilingContainer)
++        let fullscreen = TestWindow.new(id: 12, parent: home.macOsNativeFullscreenWindowsContainer)
++        let logical = try XCTUnwrap(home.workspaceMonitor.monitorId_oneBased)
++        let native = LiveFocus(windowOrNil: fullscreen, workspace: home)
++        XCTAssertFalse(home.isVisible)
++        XCTAssertTrue(gridKeepsOtherDesktop(native, owned: true, nativeMonitor: { _ in logical + 1 }))
++        XCTAssertFalse(gridKeepsOtherDesktop(native, owned: true, nativeMonitor: { _ in logical }))
++        XCTAssertFalse(gridKeepsOtherDesktop(native, owned: false, nativeMonitor: { _ in logical + 1 }))
++        let normal = LiveFocus(windowOrNil: sibling, workspace: home)
++        XCTAssertFalse(gridKeepsOtherDesktop(normal, owned: true, nativeMonitor: { _ in logical + 1 }))
++    }
++
++    func testRediscoveredFullscreenCanRecoverTheSameNativeFocusID() async throws {
++        let home = Workspace.get(byName: "focus-home")
++        let sibling = TestWindow.new(id: 80, parent: home.rootTilingContainer)
++        let native = TestWindow.new(id: 81, parent: home.macOsNativeFullscreenWindowsContainer)
++        try await updateFocusCache(nil)
++        try await updateFocusCache(native)
++        XCTAssertTrue(focus.windowOrNil === native)
++        _ = sibling.focusWindow()
++        gridForgetNativeFocus(native.windowId)
++        try await updateFocusCache(native)
++        XCTAssertTrue(focus.windowOrNil === native)
++        try await updateFocusCache(nil)
 +    }
 +
 +    func testEditedExitBindsOnceAndLeavesSiblingTreeUntouched() throws {

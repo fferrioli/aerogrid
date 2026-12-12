@@ -30,6 +30,34 @@ final class GridFullscreenExitTest: XCTestCase {
         XCTAssertEqual(plan.placement(transition, spaces: [2]), .incompatible)
     }
 
+    func testNativeFocusLeavesHiddenSiblingsOnTheirOwnDesktop() throws {
+        let home = Workspace.get(byName: "hidden-home")
+        let sibling = TestWindow.new(id: 11, parent: home.rootTilingContainer)
+        let fullscreen = TestWindow.new(id: 12, parent: home.macOsNativeFullscreenWindowsContainer)
+        let logical = try XCTUnwrap(home.workspaceMonitor.monitorId_oneBased)
+        let native = LiveFocus(windowOrNil: fullscreen, workspace: home)
+        XCTAssertFalse(home.isVisible)
+        XCTAssertTrue(gridKeepsOtherDesktop(native, owned: true, nativeMonitor: { _ in logical + 1 }))
+        XCTAssertFalse(gridKeepsOtherDesktop(native, owned: true, nativeMonitor: { _ in logical }))
+        XCTAssertFalse(gridKeepsOtherDesktop(native, owned: false, nativeMonitor: { _ in logical + 1 }))
+        let normal = LiveFocus(windowOrNil: sibling, workspace: home)
+        XCTAssertFalse(gridKeepsOtherDesktop(normal, owned: true, nativeMonitor: { _ in logical + 1 }))
+    }
+
+    func testRediscoveredFullscreenCanRecoverTheSameNativeFocusID() async throws {
+        let home = Workspace.get(byName: "focus-home")
+        let sibling = TestWindow.new(id: 80, parent: home.rootTilingContainer)
+        let native = TestWindow.new(id: 81, parent: home.macOsNativeFullscreenWindowsContainer)
+        try await updateFocusCache(nil)
+        try await updateFocusCache(native)
+        XCTAssertTrue(focus.windowOrNil === native)
+        _ = sibling.focusWindow()
+        gridForgetNativeFocus(native.windowId)
+        try await updateFocusCache(native)
+        XCTAssertTrue(focus.windowOrNil === native)
+        try await updateFocusCache(nil)
+    }
+
     func testEditedExitBindsOnceAndLeavesSiblingTreeUntouched() throws {
         let home = Workspace.get(byName: "home")
         let sibling = TestWindow.new(id: 8, parent: home.rootTilingContainer)

@@ -90,6 +90,7 @@ struct GridPendingHomePruning {
 }
 
 @MainActor func gridRetainFullscreenHome(_ window: MacWindow) {
+    gridForgetNativeFocus(window.windowId)
     guard !gridDebugForgets(window.windowId), let workspace = window.nodeWorkspace else { return }
     var floating = window.isFloating
     if case .macos(let previous) = window.layoutReason { floating = previous == .floatingWindowsContainer }
