@@ -4,9 +4,10 @@ import ServiceManagement
 import GridCore
 
 final class AppModel: ObservableObject {
-    @Published var configuration: Configuration
-    @Published var desktop: Desktop?
-    @Published var state = RuntimeState()
+    private var cachedBoards: DisplayBoards?
+    @Published var configuration: Configuration { didSet { cachedBoards = nil } }
+    @Published var desktop: Desktop? { didSet { cachedBoards = nil } }
+    @Published var state = RuntimeState() { didSet { cachedBoards = nil } }
     @Published var message = "Iniciando AeroGrid…"
     @Published var organizationError: String?
     @Published private(set) var removalNotice: String?
@@ -448,13 +449,16 @@ final class AppModel: ObservableObject {
         }
     }
     func captureWindowForOverview(_ completion: @escaping () -> Void) {
-        queue.async {
-            let desktop = try? self.backend.desktop()
-            let app = try? self.backend.run(["list-windows", "--focused", "--format", "%{app-bundle-id}"]).trimmingCharacters(in: .whitespacesAndNewlines)
-            DispatchQueue.main.async {
-                if app != "local.AeroGrid" { self.overviewWindowID = desktop?.focusedWindow }
-                completion()
+        guard isPreview || (sessionReady && Date() >= topologySettlesAt) else { completion(); return }
+        perform("refresh", feedback: false, completion: { [weak self] error in
+            if let self, error == nil {
+                let focused = self.desktop?.windows?.first { $0.id == self.desktop?.focusedWindow }
+                if focused?.bundleID != "local.AeroGrid" { self.overviewWindowID = focused?.id }
             }
+            completion()
+        }) { engine in
+            guard self.isPreview || self.reconciliationOpen.value else { return }
+            try engine.refreshForOverview()
         }
     }
     func selectGrid(offset: Int, displayID: String? = nil) { let id = displayID ?? targetDisplay(); perform("selectGrid", display: id) { try $0.selectGrid(offset: offset, displayID: id) } }
@@ -706,12 +710,12 @@ final class AppModel: ObservableObject {
     }
     var spaces: [Space] { state.dynamicMap?.spaces ?? [] }
     func currentSpace(on display: Display) -> Space? {
-        if let native = desktop?.nativeVisible?[display.monitor] { return spaces.first { $0.nativeWindow?.id == native } }
-        return spaces.first { $0.workspace == desktop?.visible[display.monitor] && $0.nativeWindow == nil }
+        guard let desktop, let map = state.dynamicMap else { return nil }
+        return NavigationSelection.current(map: map, display: display, desktop: desktop)
     }
     func windows(in space: Space) -> [WindowInfo] {
-        if let identity = space.nativeWindow { return (desktop?.windows ?? []).filter { $0.identity == identity } }
-        return (desktop?.windows ?? []).filter { $0.workspace == space.workspace && !$0.nativeFullscreen }
+        guard let desktop else { return [] }
+        return NavigationSelection.contents(space, desktop: desktop)
     }
     func openSpace(_ id: String, displayID: String?, focusing window: WindowIdentity? = nil, feedback: Bool = true) {
         perform("openSpace", cells: [id], display: displayID, window: window, feedback: feedback,
@@ -876,12 +880,16 @@ final class AppModel: ObservableObject {
     func createSpaceAt(row: Int, column: Int, moving: WindowIdentity? = nil, displayID: String?) {
         perform("createSpaceAt", display: displayID, window: moving) { _ = try $0.createSpace(nearID:nil,displayID:displayID,row:row,column:column,moving:moving) }
     }
-    var projectedSpaces: [Space] { state.dynamicMap?.projectedSpaces(combined:desktop?.displays.count == 1) ?? [] }
+    var displayBoards: DisplayBoards? {
+        if let cachedBoards { return cachedBoards }
+        guard let desktop, let map = state.dynamicMap else { return nil }
+        let boards = DisplayBoards(map: map, configuration: configuration, desktop: desktop)
+        cachedBoards = boards
+        return boards
+    }
+    var projectedSpaces: [Space] { displayBoards?.spaces ?? [] }
     func boardSpaces(_ display: Display) -> [Space] {
-        guard let desktop else { return [] }
-        let role = configuration.displayAssignments.first { $0.value == display.id }?.key ?? (display.builtin ? "builtin" : "external")
-        let geometry = gestureSelection?.spaces ?? projectedSpaces
-        return geometry.filter { !$0.isDormant && (desktop.displays.count == 1 || ($0.preferredDisplay.map { $0 == display.id } ?? ($0.preferredRole == role))) }
+        (gestureSelection?.boards ?? displayBoards)?.spaces(on: display) ?? []
     }
     func displayName(_ space: Space) -> String {
         space.automaticName == false ? space.name : SpaceLabels.title(windows: windows(in: space))

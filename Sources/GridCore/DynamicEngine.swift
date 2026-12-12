@@ -160,19 +160,15 @@ public final class DynamicEngine {
         try store?.save(config, name: "config.json"); configuration = config; try persist()
     }
     private func role(_ display: Display) -> String {
-        configuration.displayAssignments.first(where: { $0.value == display.id })?.key ?? (display.builtin ? "builtin" : "external")
+        configuration.role(of: display)
     }
     public func currentSpace(on display: Display, desktop: Desktop? = nil) -> Space? {
         guard let desktop = desktop ?? observed else { return nil }
-        if let native = desktop.nativeVisible?[display.monitor] {
-            return map.spaces.first { $0.nativeWindow?.id == native }
-        }
-        return map.spaces.first { $0.workspace == desktop.visible[display.monitor] && $0.nativeWindow == nil }
+        return NavigationSelection.current(map: map, display: display, desktop: desktop)
     }
     public func contents(of space: Space, desktop: Desktop? = nil) -> [WindowInfo] {
-        let inventory = (desktop ?? observed)?.windows ?? []
-        if let native = space.nativeWindow { return inventory.filter { $0.identity == native && $0.nativeFullscreen } }
-        return inventory.filter { $0.workspace == space.workspace && !$0.nativeFullscreen }
+        guard let desktop = desktop ?? observed else { return [] }
+        return NavigationSelection.contents(space, desktop: desktop)
     }
     private func fullscreenPlace(for identity: WindowIdentity) -> FullscreenPlace? {
         let place = fullscreenRelaunches[identity] ?? map.fullscreenPlaces?.first { $0.space.nativeWindow == identity }
@@ -1273,7 +1269,10 @@ public final class DynamicEngine {
         guard let desktop = desktop ?? observed else { return [] }
         return NavigationSelection.eligible(map: map, configuration: configuration, display: display, desktop: desktop)
     }
-    public var projectedSpaces: [Space] { map.projectedSpaces(combined: observed?.displays.count == 1) }
+    public var projectedSpaces: [Space] {
+        guard let observed else { return map.spaces }
+        return DisplayBoards(map: map, configuration: configuration, desktop: observed).spaces
+    }
     public func navigationHints() -> [String: NavigationHint] {
         guard let desktop = observed else { return [:] }
         var result: [String: NavigationHint] = [:]
@@ -1320,6 +1319,19 @@ public final class DynamicEngine {
         }
         return membership(oldWindows) == membership(newWindows)
     }
+    /// Open from one fresh inventory on a stable desktop. A newly opened app or
+    /// fullscreen transition needs adoption before the first organizer frame.
+    public func refreshForOverview() throws {
+        let desktop = try readDesktop()
+        guard canNavigateWithoutReconciliation(desktop), blackoutSamples == 0,
+              observed?.visible == desktop.visible, observed?.nativeVisible == desktop.nativeVisible,
+              fullscreenSamples.values.allSatisfy({ $0.absent == 0 && $0.windowed == 0 }) else {
+            try refresh()
+            return
+        }
+        sync(desktop)
+    }
+
     private func refreshForNavigation(_ selection: NavigationSelection) throws {
         let desktop = try readDesktop()
         guard canNavigateWithoutReconciliation(desktop) else { try refresh(); return }
@@ -1425,9 +1437,13 @@ public final class DynamicEngine {
     }
     public func jump(gridID: String = "map", cellID: String, displayID: String?, focusing window: WindowIdentity? = nil) throws {
         try refresh()
-        guard let desktop = observed, let space = map.spaces.first(where: { $0.id == cellID }),
-              let display = desktop.displays.first(where: { $0.id == displayID }) ?? desktop.displays.first(where: { $0.monitor == desktop.focusedMonitor }) else { throw GridError.stale }
-        if desktop.displays.contains(where: { $0.id != display.id && currentSpace(on: $0)?.id == space.id }) { throw GridError.invalid("Este espacio ya está visible en la otra pantalla") }
+        guard let desktop = observed, let space = map.spaces.first(where: { $0.id == cellID }) else { throw GridError.stale }
+        let display = try desktop.targetDisplay(id: displayID)
+        let boards = DisplayBoards(map: map, configuration: configuration, desktop: desktop)
+        guard boards.contains(space.id, on: display),
+              space.nativeWindow == nil || boards.eligible(on: display).contains(space.id) else {
+            throw GridError.invalid("El espacio cambió de pantalla o ya no está disponible.")
+        }
         if let window, !contents(of: space, desktop: desktop).contains(where: { $0.identity == window }) {
             throw GridError.invalid("La ventana cambió de espacio o ya no está disponible.")
         }
@@ -1452,9 +1468,11 @@ public final class DynamicEngine {
         }
     }
     public func selectGrid(offset: Int, displayID: String?) throws {
-        guard let desktop = observed, let display = desktop.displays.first(where: { $0.id == displayID }) ?? desktop.displays.first else { return }
-        let allowed = eligibleSpaces(on: display)
-        let candidates = projectedSpaces.filter { allowed.contains($0.id) }.sorted { ($0.row, $0.column) < ($1.row, $1.column) }
+        guard let desktop = observed else { throw GridError.stale }
+        let display = try desktop.targetDisplay(id: displayID)
+        let boards = DisplayBoards(map: map, configuration: configuration, desktop: desktop)
+        let allowed = boards.eligible(on: display)
+        let candidates = boards.spaces.filter { allowed.contains($0.id) }.sorted { ($0.row, $0.column) < ($1.row, $1.column) }
         guard !candidates.isEmpty else { return }
         let index = candidates.firstIndex { $0.id == currentSpace(on: display)?.id } ?? 0
         let target = candidates[(index + offset % candidates.count + candidates.count) % candidates.count]
@@ -1657,31 +1675,32 @@ public final class DynamicEngine {
         let id = UUID().uuidString
         var destinationID = id
         try organize("Crear espacio", moving: moving) {
-            let display = self.observed?.displays.first { $0.id == displayID }
-                ?? self.observed?.displays.first { $0.monitor == self.observed?.focusedMonitor }
-            let preferred = display.map(self.role)
-            let anchor = self.map.spaces.first { $0.id == nearID }
-                ?? display.flatMap { self.currentSpace(on:$0) }
-                ?? self.map.spaces.first { !$0.isDormant && (preferred == nil || $0.preferredRole == preferred) }
-                ?? self.map.spaces.last!
-            let combined = self.observed?.displays.count == 1
-            let board = preferred ?? anchor.board
-            let geometry = self.map.projectedSpaces(combined:combined).filter { !$0.isDormant && (combined || $0.board == board) }
-            let projectedAnchor = geometry.first { $0.id == anchor.id } ?? geometry.first ?? anchor
-            let neighbor = BoardOutline(spaces:geometry).nearestVacancy(to:projectedAnchor.rect)
-                ?? GridPoint(row:projectedAnchor.row,column:projectedAnchor.rect.right)
+            guard let desktop = self.observed else { throw GridError.stale }
+            let display = try desktop.targetDisplay(id: displayID)
+            let board = self.role(display)
+            let combined = desktop.displays.count == 1
+            let boards = DisplayBoards(map: self.map, configuration: self.configuration, desktop: desktop)
+            let geometry = boards.spaces(on: display)
+            let current = self.currentSpace(on: display)
+            let anchor = geometry.first { $0.id == nearID } ?? geometry.first { $0.id == current?.id }
+                ?? geometry.first ?? self.map.spaces.last!
+            let reserved = boards.reservedRects(on: display)
+            let neighbor = BoardOutline(spaces: geometry, reserved: reserved).nearestVacancy(to: anchor.rect)
+            let requested = SpaceRect(row: row ?? neighbor?.row ?? 0, column: column ?? neighbor?.column ?? 0)
+            guard requested.isValid, !geometry.contains(where: { $0.rect.overlaps(requested) }) else {
+                throw GridError.invalid("La posición ya está ocupada")
+            }
             let targetAnchor = self.map.spaces.first { $0.board == board && !$0.isDormant }
                 ?? self.map.spaces.first { $0.board == board } ?? anchor
             let canonical = self.map.frontier(near:targetAnchor)
-            let position = combined ? canonical : SpaceRect(row:row ?? neighbor.row,column:column ?? neighbor.column)
+            let position = combined ? canonical : requested
             guard self.map.fits(position,board:board) else { throw GridError.invalid("La posición ya está ocupada") }
             var space = Space(id:id,name:"Nuevo espacio",row:position.row,column:position.column,
-                workspace:"grid-space-\(id.replacingOccurrences(of:"-",with:""))",preferredRole:preferred ?? anchor.preferredRole)
+                workspace:"grid-space-\(id.replacingOccurrences(of:"-",with:""))",preferredRole:board)
             space.userCreated = true; space.dormant = false; space.boardID = board
-            if combined {
-                let frame = SpaceRect(row:row ?? neighbor.row,column:column ?? neighbor.column)
-                guard !geometry.contains(where: { $0.rect.overlaps(frame) }) else { throw GridError.invalid("La posición ya está ocupada") }
-                space.foldedRect = frame
+            if combined { space.foldedRect = requested }
+            else if desktop.displays.filter({ self.role($0) == board }).count > 1 {
+                space.preferredDisplay = display.id
             }
             let incoming = moving.flatMap { identity in self.windows.first { $0.identity == identity } }
             if incoming?.nativeFullscreen == false { space.createdForWindow = true }
@@ -1875,9 +1894,41 @@ public final class DynamicEngine {
             self.editMap { $0.spaces[index].automaticName = true }
         }
     }
+    /// Only a deliberate edit commits a visiting fullscreen to its displayed slot.
+    /// The organization checkpoint already contains the original board for Undo.
+    private func prepareFullscreenEdit(_ id: String, beside otherID: String? = nil) throws {
+        guard let desktop = observed, desktop.displays.count > 1,
+              let index = map.spaces.firstIndex(where: { $0.id == id }),
+              let identity = map.spaces[index].nativeWindow else { return }
+        let boards = DisplayBoards(map: map, configuration: configuration, desktop: desktop)
+        guard let monitor = windows.first(where: { $0.identity == identity && $0.nativeFullscreen })?.nativeMonitor,
+              let display = desktop.displays.first(where: { $0.monitor == monitor }),
+              let projected = boards.spaces(on: display).first(where: { $0.id == id }) else {
+            throw GridError.invalid("El fullscreen pertenece a otra pantalla física")
+        }
+        let board = role(display)
+        if let otherID, !boards.contains(otherID, on: display) {
+            // Legacy move commands can address an unused import slot by ID.
+            guard let slot = map.spaces.first(where: { $0.id == otherID && $0.isDormant }),
+                  slot.board == board, slot.preferredDisplay == nil || slot.preferredDisplay == display.id else {
+                throw GridError.invalid("El fullscreen pertenece a otra pantalla física")
+            }
+        }
+        guard projected.board != board || (projected.preferredDisplay != nil && projected.preferredDisplay != display.id) else { return }
+        editMap { map in
+            map.spaces[index].rect = projected.rect
+            map.spaces[index].boardID = board
+            map.spaces[index].preferredRole = board
+            map.spaces[index].preferredDisplay = display.id
+            map.spaces[index].foldedRect = nil
+        }
+    }
+
     public func moveSpace(_ id: String, to targetID: String) throws {
         guard id != targetID else { return }
         try organize("Intercambiar espacios") {
+            try self.prepareFullscreenEdit(id, beside: targetID)
+            try self.prepareFullscreenEdit(targetID, beside: id)
             guard let i = self.map.spaces.firstIndex(where: { $0.id == id }),
                   let j = self.map.spaces.firstIndex(where: { $0.id == targetID }) else { throw GridError.stale }
             let origin = self.map.spaces[i], target = self.map.spaces[j]
@@ -1907,16 +1958,11 @@ public final class DynamicEngine {
     public func insertSpace(_ id: String, beside targetID: String, edge: Direction) throws {
         guard id != targetID else { return }
         try organize("Reordenar espacios") {
+            try self.prepareFullscreenEdit(id, beside: targetID)
+            try self.prepareFullscreenEdit(targetID)
             guard let source = self.map.spaces.first(where: { $0.id == id }),
                   let target = self.map.spaces.first(where: { $0.id == targetID }), !target.isDormant else { throw GridError.stale }
             let combined = self.observed?.displays.count == 1
-            if !combined, source.nativeWindow != nil, source.preferredDisplay != target.preferredDisplay || source.preferredRole != target.preferredRole {
-                let display = self.observed?.displays.first { $0.id == target.preferredDisplay || self.role($0) == target.preferredRole }
-                guard let native = source.nativeWindow, let monitor = display?.monitor,
-                      self.windows.first(where: { $0.identity == native })?.nativeMonitor == monitor else {
-                    throw GridError.invalid("El fullscreen pertenece a otra pantalla física")
-                }
-            }
             var members = self.map.projectedSpaces(combined:combined).filter { combined || $0.board == target.board }
             if !members.contains(where: { $0.id == id }) { members.append(source) }
             let plan = try SpaceInsertion.plan(spaces:members,sourceID:id,targetID:targetID,edge:edge,closesSourceGap:combined || source.board == target.board)
@@ -1954,6 +2000,7 @@ public final class DynamicEngine {
     }
     public func setSpaceRect(_ id: String, rect: SpaceRect, displayID: String? = nil) throws {
         try organize("Cambiar posición o tamaño") {
+            try self.prepareFullscreenEdit(id)
             guard let index = self.map.spaces.firstIndex(where: { $0.id == id }) else { throw GridError.stale }
             var source = self.map.spaces[index]
             if let displayID, self.observed?.displays.count != 1 {
@@ -2013,8 +2060,9 @@ public final class DynamicEngine {
     private func relocateFullscreen(_ window: WindowInfo, to target: Space) throws -> String {
         guard let sourceIndex = map.spaces.firstIndex(where: { $0.nativeWindow == window.identity }),
               let targetIndex = map.spaces.firstIndex(where: { $0.id == target.id }) else { throw GridError.stale }
+        if sourceIndex == targetIndex { return target.id }
+        try prepareFullscreenEdit(map.spaces[sourceIndex].id, beside: target.id)
         let source = map.spaces[sourceIndex]
-        if source.id == target.id { return source.id }
         let fullscreenOwners = Set(windows.filter(\.nativeFullscreen).map(\.identity))
         let hasPendingWindows = observed?.windowHomes?.contains { home in
             home.workspace == target.workspace && !fullscreenOwners.contains(WindowIdentity(id: home.id, pid: home.pid, boot: home.boot))
@@ -2023,13 +2071,7 @@ public final class DynamicEngine {
             throw GridError.invalid("Elegí un espacio vacío o un + para mover una app en fullscreen")
         }
         let combined = observed?.displays.count == 1
-        let targetDisplay: Display?
-        if combined { targetDisplay = observed?.displays.first }
-        else {
-            targetDisplay = target.preferredDisplay.flatMap { id in observed?.displays.first { $0.id == id } }
-                ?? observed?.displays.first { role($0) == target.preferredRole }
-        }
-        guard let monitor = targetDisplay?.monitor, window.nativeMonitor == monitor else {
+        guard let monitor = window.nativeMonitor, observed?.displays.contains(where: { $0.monitor == monitor }) == true else {
             throw GridError.invalid("El fullscreen pertenece a otra pantalla física")
         }
         var next = map

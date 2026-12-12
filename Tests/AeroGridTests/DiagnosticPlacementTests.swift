@@ -65,6 +65,7 @@ final class DiagnosticPlacementTests: XCTestCase {
         guard case .cell(let desired) = logical.tables["cells"]?[aliases.id("cell", cell.id)],
               case .cursor(let cursor) = logical.tables["cursors"]?[aliases.id("display", display.id)] else { return XCTFail("Map placement missing") }
         XCTAssertEqual(desired.rect, cell.rect)
+        XCTAssertEqual(desired.pickerDisplays, [aliases.id("display", display.id)])
         XCTAssertEqual(desired.workspace, observed.workspace)
         XCTAssertEqual(desired.fullscreenWindow, key)
         XCTAssertEqual(cursor.x, 3.5)

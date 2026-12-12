@@ -204,11 +204,11 @@ public enum SpaceInsertion {
     }
 }
 
-/// Projects an axis while removing only lanes wholly unoccupied on the external board.
-private struct OccupiedAxis {
-    private var bands: [Range<Int>] = []
+/// Union of occupied lanes, independent of the distance between them.
+package struct OccupiedAxis {
+    package private(set) var bands: [Range<Int>] = []
 
-    init(_ ranges: [Range<Int>]) {
+    package init(_ ranges: [Range<Int>]) {
         for range in ranges.sorted(by: { $0.lowerBound < $1.lowerBound }) {
             if let last = bands.last, range.lowerBound <= last.upperBound {
                 bands[bands.count - 1] = last.lowerBound..<max(last.upperBound, range.upperBound)

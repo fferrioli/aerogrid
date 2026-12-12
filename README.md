@@ -115,7 +115,7 @@ Local builds use ad-hoc signing and do not require a paid Apple Developer member
 
 Click the menu bar icon to keep **Tus espacios** open until you choose a space, click outside or press Escape. A hover preview closes when the pointer leaves. Right-click or Control-click the icon for **Ajustes…**, pause, recovery, Undo, and updates. Right-click an app tile to move a window or a header to organize a whole space.
 
-In **Tus espacios**, the arrow keys preview the next card and Return opens it. Click **Eliminar** on an empty card or select it with the arrows and press Delete. ⌘Z undoes the last change.
+In **Tus espacios**, a fullscreen window appears on its physical display even if the rest of its workspace is elsewhere. Long gaps collapse to a **+** without moving saved spaces. The arrow keys preview the next card and Return opens it. Click **Eliminar** on an empty card or select it with the arrows and press Delete. ⌘Z undoes the last change.
 
 For optional window images, click the eye in **Tus espacios → Activar vistas previas…** or use **Ajustes → Espacios → Mostrar vistas previas de las ventanas**. Allow **AeroGrid** in System Settings → Privacy & Security → Screen & System Audio Recording. Reopen AeroGrid if macOS asks. Only AeroGrid needs this optional permission. Use **Volver a comprobar** after granting access or **Mostrar solo íconos** to turn previews off immediately.
 

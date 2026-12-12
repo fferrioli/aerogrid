@@ -12,8 +12,7 @@ enum MapPresentation {
     static let gap:CGFloat = 10
     static let creationRail:CGFloat = 24
     static func boardSize(spaces:[Space],editable:Bool) -> CGSize {
-        let outline = BoardOutline(spaces:spaces), rail = editable ? creationRail*2 : 0
-        return CGSize(width:CGFloat(outline.columns)*unit.width-gap+rail,height:CGFloat(outline.rows)*unit.height-gap+rail)
+        BoardCanvas(spaces: spaces, editable: editable).size
     }
     static func panelSize(displays:[Display],model:AppModel,editable:Bool) -> CGSize {
         let sizes = displays.map { boardSize(spaces:model.boardSpaces($0),editable:editable) }
