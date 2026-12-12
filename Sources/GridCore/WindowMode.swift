@@ -17,18 +17,17 @@ public extension WindowInfo {
     var canChangeMode: Bool { !nativeFullscreen && nativeSpace != "fullscreen" }
 }
 
-extension LayoutSnapshot {
-    /// Only reuse the old slot if no intervening edit changed the other panes.
-    /// The backend measures the sole remaining pane when the board is shown.
-    private func samePanes(as other: LayoutNode) -> Bool {
-        func measured(_ node: LayoutNode) -> LayoutNode {
-            var copy = node
-            if copy.children?.count == 1, copy.children?.first?.id != nil { copy.children?[0].weight = 1 }
-            return copy
-        }
-        return measured(tree) == measured(other)
+extension LayoutNode {
+    /// A lone pane has no split. Its initial weight becomes the display extent on first activation.
+    var comparableRoot: LayoutNode {
+        guard children?.count == 1, children?.first?.id != nil else { return self }
+        var copy = self
+        copy.children?[0].weight = 1
+        return copy
     }
+}
 
+extension LayoutSnapshot {
     func changingMode(of window: WindowInfo, to mode: WindowMode, in space: Space,
                       display: Display, history: [OrganizationUndo]) throws -> LayoutSnapshot {
         guard window.boot == boot, window.workspace == space.workspace, window.canChangeMode else { throw GridError.stale }
@@ -53,7 +52,7 @@ extension LayoutSnapshot {
                   let before = try? LayoutSnapshot(json: a), let after = try? LayoutSnapshot(json: b),
                   before.boot == boot, after.boot == boot else { continue }
             if mode == .tiled, contains(before.tree), after.floating.contains(where: member) {
-                if samePanes(as: after.tree) { oldTree = before.tree }
+                if tree.comparableRoot == after.tree.comparableRoot { oldTree = before.tree }
                 break
             }
             if mode != .tiled, contains(after.tree), let prior = before.floating.first(where: member) {

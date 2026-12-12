@@ -44,3 +44,25 @@ import GridCore
         XCTAssertEqual(MiniLayoutView.floatingRect(frame, in: size, single: true).size, size)
     }
 }
+
+extension WindowModeTests {
+    func testOnlyCoveredPinsWithMatchingOwnersProduceAnOverlay() throws {
+        let screen = try XCTUnwrap(NSScreen.screens.first)
+        var pin = WindowInfo(id: 12, pid: 31, workspace: "one", floating: true)
+        pin.pinned = true
+        func row(_ id: UInt32, _ pid: Int32, x: CGFloat = 100, layer: Int = 0) -> [String: Any] {
+            ["kCGWindowLayer": layer, "kCGWindowNumber": id, "kCGWindowOwnerPID": pid,
+             "kCGWindowBounds": CGRect(x: x, y: 100, width: 240, height: 156).dictionaryRepresentation]
+        }
+        func covered(_ rows: [[String: Any]]) -> CGRect? {
+            PinnedWindows.covered([pin], rows: rows, screenHeight: screen.frame.maxY)[pin.identity]
+        }
+        let original = row(12, 31), cover = row(23, 55)
+        XCTAssertEqual(covered([cover, original]), CGRect(x: 100, y: screen.frame.maxY - 256, width: 240, height: 156))
+        XCTAssertNil(covered([original, cover]))
+        XCTAssertNil(covered([cover, row(12, 87)]))
+        XCTAssertNil(covered([row(23, 55, x: 380), original]))
+        XCTAssertNil(covered([row(23, 55, layer: 3), original]))
+        XCTAssertNil(covered([row(23, 55, x: 999999), row(12, 31, x: 999999)]))
+    }
+}

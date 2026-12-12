@@ -5,14 +5,7 @@ open class Window: TreeNode, Hashable {
     let windowId: UInt32
     let app: any AbstractApp
     var lastFloatingSize: CGSize?
-    var gridPinned = false {
-        didSet {
-            if oldValue != gridPinned { gridRaisedOver = nil; gridRaiseFailed = false }
-        }
-    }
-    weak var gridRaisedOver: Window?
-    var gridRaiseOnce = false
-    var gridRaiseFailed = false
+    var gridPinned = false
     var isFullscreen: Bool = false
     var noOuterGapsInFullscreen: Bool = false
     var layoutReason: LayoutReason = .standard

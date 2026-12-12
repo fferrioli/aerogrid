@@ -47,4 +47,4 @@ The owned backend classifies WindowServer Space evidence as fullscreen, normal, 
 
 The owned backend provides an in-memory `grid-layout debug-blind` fault injection with automatic expiry (1–600 seconds, zero cancels). It filters AX discovery IDs and can suppress retained fullscreen homes with `forget`; standalone AeroSpace rejects the operation. Expiry rediscovers the window automatically, whereas a real missing fullscreen window is rediscovered only after visiting its Space; the remaining collection and recovery chain is the same.
 
-Floating snapshots may carry an optional per-window pin. The owned backend raises a pinned float on eligible cross-app focus changes using the existing Accessibility window reference, without activating its app. It defers frame changes for windows parked offscreen until they return.
+Floating snapshots may carry an optional per-window pin. The backend includes pin state in its window inventory and defers frame changes for windows parked offscreen until they return. The controller renders the optional live view.

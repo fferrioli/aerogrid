@@ -162,13 +162,6 @@ final class MacApp: AbstractApp {
         }
     }
 
-    func gridRaise(_ id: UInt32) async -> Bool {
-        guard !serverArgs.isReadOnly else { return false }
-        return (try? await withWindow(id, .nonCancellable) { window, _ in
-            AXUIElementPerformAction(window, kAXRaiseAction as CFString) == .success
-        }) == true
-    }
-
     func setAxFrame(_ windowId: UInt32, _ topLeft: CGPoint?, _ size: CGSize?) {
         setFrameJobs.removeValue(forKey: windowId)?.cancel()
         setFrameJobs[windowId] = withWindowAsync(windowId, .cancellable) { [axApp] window, job in

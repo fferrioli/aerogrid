@@ -52,3 +52,28 @@ extension DynamicEngineTests {
         XCTAssertTrue(result.floating.isEmpty)
     }
 }
+
+extension DynamicEngineTests {
+    func testPinClickChecksOwnershipModeAndWorkspaceBeforeFocusing() throws {
+        var windows = try XCTUnwrap(backend.screen.windows)
+        windows[1].floating = true
+        windows[1].pinned = true
+        backend.setWindows(windows)
+        let pinned = windows[1]
+        backend.screen.visible[2] = "different"
+        XCTAssertThrowsError(try engine.activatePinnedWindow(pinned))
+        backend.screen.visible[2] = pinned.workspace
+        backend.screen.nativeVisible = [2: 3]
+        XCTAssertThrowsError(try engine.activatePinnedWindow(pinned))
+        backend.screen.nativeVisible = [:]
+        backend.screen.windows?[1].pinned = nil
+        XCTAssertThrowsError(try engine.activatePinnedWindow(pinned))
+        backend.screen.windows?[1].pinned = true
+        backend.screen.windows?[1].pid += 1
+        XCTAssertThrowsError(try engine.activatePinnedWindow(pinned))
+        XCTAssertEqual(backend.screen.focusedWindow, 1)
+        backend.setWindows(windows)
+        try engine.activatePinnedWindow(pinned)
+        XCTAssertEqual(backend.screen.focusedWindow, pinned.id)
+    }
+}

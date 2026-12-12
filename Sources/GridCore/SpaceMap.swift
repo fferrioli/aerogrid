@@ -14,7 +14,6 @@ public struct WindowInfo: Codable, Equatable, Identifiable {
     public var workspace: String
     public var floating: Bool
     public var pinned: Bool?
-    public var raiseFailed: Bool?
     public var title: String
     public var appName: String
     public var bundleID: String

@@ -9,6 +9,7 @@ import GridCore
     private var settings: NSWindow?
     private var status: NSStatusItem?
     private var accessTimer: Timer?
+    private let pins = PinnedWindows()
     private var pendingOverview: UUID?
     private var openedByHover = false
     private var hoverStarted: Date?
@@ -275,6 +276,7 @@ import GridCore
         if restoreFocus && wasVisible { model?.restoreOverviewFocus() }
     }
     private func checkTopAccess() {
+        if let model, !quitting { pins.update(model: model) }
         if NSEvent.pressedMouseButtons == 0 && model?.organizingDrag == true { model?.endDrag() }
         if let overview, overview.isVisible {
             guard openedByHover, model?.organizerSearch == nil, model?.organizingDrag != true, model?.editingOrganization != true, menuDepth == 0, NSEvent.pressedMouseButtons == 0 else { departedAt = nil; return }
@@ -348,6 +350,7 @@ import GridCore
         updates?.stop()
         guard let model else { return .terminateNow }
         quitting = true
+        pins.stop()
         model.prepareToQuit(preservingBackend: fixtureHandoff != nil) {
             if let run = self.fixtureHandoff {
                 try? Data().write(to: run.appendingPathComponent("handoff-ready"), options: .atomic)

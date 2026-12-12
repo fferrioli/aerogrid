@@ -745,7 +745,37 @@ final class AppModel: ObservableObject {
     func insertSpace(_ id: String, beside target: String, edge: Direction) { perform("insertSpace", cells: [id, target], direction: edge) { try $0.insertSpace(id,beside:target,edge:edge) } }
     func setWindowMode(_ mode: WindowMode, for window: WindowInfo, requireFocus: Bool = false) {
         guard window.canChangeMode, mode != window.mode else { return }
-        perform("setWindowMode", window: window.identity) { try $0.setWindowMode(mode, for: window, requireFocus: requireFocus) }
+        if mode == .pinned && !isPreview && !CGPreflightScreenCaptureAccess() && !CGRequestScreenCaptureAccess() {
+            let alert = NSAlert()
+            alert.messageText = "Para fijar una ventana, permití la grabación de pantalla"
+            alert.informativeText = "AeroGrid muestra una vista en vivo solo cuando otra app tapa la ventana. Si preferís usarla sin este permiso, elegí Flotante."
+            alert.addButton(withTitle: "Abrir Privacidad y seguridad…")
+            alert.addButton(withTitle: "Usar flotante")
+            alert.addButton(withTitle: "Cancelar")
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+            case .alertSecondButtonReturn: setWindowMode(.floating, for: window, requireFocus: requireFocus)
+            default: break
+            }
+            return
+        }
+        perform("setWindowMode", window: window.identity, completion: { [weak self] error in
+            if error == nil, mode == .floating, let self, self.overviewVisible,
+               self.desktop?.visible.values.contains(window.workspace) == true {
+                self.overviewWindowID = window.id
+            }
+        }) { try $0.setWindowMode(mode, for: window, requireFocus: requireFocus) }
+    }
+    func reportPinFailure() {
+        let reason = CGPreflightScreenCaptureAccess()
+            ? "No se pudo mostrar la vista en vivo. Volvé a fijar la ventana."
+            : "Para fijar la ventana, autorizá Grabación de pantalla para AeroGrid en Privacidad y seguridad."
+        organizationError = reason
+        if !overviewVisible { showHUD(reason) }
+    }
+    func activatePin(_ window: WindowInfo) {
+        perform("activatePin", window: window.identity) { try $0.activatePinnedWindow(window) }
     }
     func readActiveWindow(_ completion: @escaping (WindowInfo?) -> Void) {
         queue.async {

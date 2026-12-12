@@ -92,10 +92,10 @@ struct MiniLayoutView: View {
             .clipShape(MapPresentation.tile)
             .overlay(alignment: .topTrailing) {
                 if window.floating {
-                    Image(systemName: window.raiseFailed == true ? "exclamationmark.triangle.fill" : window.mode.symbol)
+                    Image(systemName: window.mode.symbol)
                         .font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
                         .frame(width: 18, height: 18)
-                        .background(window.raiseFailed == true ? Color.orange : window.mode == .pinned ? Color.accentColor : Color.black.opacity(0.7), in: Circle())
+                        .background(window.mode == .pinned ? Color.accentColor : Color.black.opacity(0.7), in: Circle())
                         .padding(3).allowsHitTesting(false)
                 }
             }

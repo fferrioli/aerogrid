@@ -14,7 +14,7 @@ extension WindowMode {
         switch self {
         case .tiled: "Comparte el espacio con las otras ventanas."
         case .floating: "Movela y ajustá su tamaño libremente."
-        case .pinned: "Vuelve al frente al cambiar de app en este espacio, si macOS lo permite."
+        case .pinned: "Muestra una vista en vivo si otra app la tapa. Hacé clic para usar la ventana original."
         }
     }
 }
@@ -37,7 +37,6 @@ struct WindowModeChoices: View {
                     Label(option.title, systemImage: option.symbol).tag(option).help(option.hint)
                 }
             }.pickerStyle(.inline)
-            if window.raiseFailed == true { Text("La app no permitió traer la ventana al frente.") }
         }
     }
 }
@@ -69,7 +68,6 @@ struct WindowModeChoices: View {
         for mode in WindowMode.allCases {
             menu.addItem(WindowModeItem(model: model, window: window, mode: mode, requireFocus: requireFocus))
         }
-        if window.raiseFailed == true { menu.addItem(.sectionHeader(title: "La app no permitió traerla al frente.")) }
     }
 }
 

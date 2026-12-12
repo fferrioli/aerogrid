@@ -539,7 +539,6 @@ struct GridLayoutCommand: Command {
                     "nativeSpace": gridClassifyNativeSpace(windowSpaces: spaceIDs, displays: nativeDisplaySnapshot).rawValue]
                 if window.isFloating && window.gridPinned {
                     value["pinned"] = true
-                    if window.gridRaiseFailed { value["raiseFailed"] = true }
                 }
                 if ownsBackendUI && gridWindowHasWorkspaceRule(window) { value["ruled"] = true }
                 if native, let monitor = gridNativeMonitor(windowSpaces: spaceIDs, displays: nativeDisplaySnapshot)?.monitorId_oneBased { value["nativeMonitor"] = monitor }
@@ -681,7 +680,7 @@ struct GridLayoutCommand: Command {
             if let id = n.id {
                 guard let w = allowed[id], w.app.pid == n.pid else { return }
                 w.bind(to: parent, adaptiveWeight: n.weight, index: INDEX_BIND_LAST)
-                w.gridPinned = false; w.gridRaiseOnce = false
+                w.gridPinned = false
                 w.isFullscreen = n.fullscreen ?? false; used.insert(id)
             } else {
                 let c = TilingContainer(parent: parent, adaptiveWeight: n.weight, n.orientation == "v" ? .v : .h, Layout(rawValue: n.layout ?? "tiles") ?? .tiles, index: INDEX_BIND_LAST)
@@ -693,7 +692,6 @@ struct GridLayoutCommand: Command {
         let r = ws.workspaceMonitor.visibleRect
         for f in saved.floating {
             guard let w = allowed[f.id], w.app.pid == f.pid, !used.contains(f.id) else { continue }
-            w.gridRaiseOnce = !w.isFloating && ws.isVisible
             w.gridPinned = f.pinned == true
             w.isFullscreen = false
             w.bindAsFloatingWindow(to: ws); used.insert(f.id)

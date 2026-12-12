@@ -52,13 +52,7 @@ extension OrganizationUndo {
 
     private static func matches(_ lhs: LayoutSnapshot?, _ rhs: LayoutSnapshot?, live: Set<WindowIdentity>) -> Bool {
         func tree(_ layout: LayoutSnapshot?) -> LayoutNode? {
-            guard let layout, var root = layout.tree.retaining(live, boot: layout.boot) else { return nil }
-            // The backend replaces the provisional weight of a lone pane with
-            // the display extent on first activation. No split can change here.
-            if root.children?.count == 1, root.children?.first?.id != nil {
-                root.children?[0].weight = 1
-            }
-            return root
+            layout.flatMap { $0.tree.retaining(live, boot: $0.boot)?.comparableRoot }
         }
         func floats(_ layout: LayoutSnapshot?) -> [FloatingLayout] {
             guard let layout else { return [] }

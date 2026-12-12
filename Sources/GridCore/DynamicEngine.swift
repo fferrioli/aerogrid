@@ -1474,6 +1474,14 @@ public final class DynamicEngine {
         guard let id = windowOverride ?? observed?.focusedWindow, let window = windows.first(where: { $0.id == id }) else { throw GridError.stale }
         try moveWindow(window.identity, to: cellID)
     }
+    public func activatePinnedWindow(_ window: WindowInfo) throws {
+        let desktop = try readDesktop()
+        guard let live = desktop.windows?.first(where: { $0.identity == window.identity }),
+              live.workspace == window.workspace, live.mode == .pinned, live.canChangeMode,
+              let monitor = desktop.visible.first(where: { $0.value == live.workspace })?.key,
+              desktop.nativeVisible?[monitor] == nil else { throw GridError.stale }
+        try focusAndObserve(live.identity)
+    }
     public func focusWindow(_ identity: WindowIdentity) throws {
         let desktop = try readDesktop()
         guard desktop.windows?.contains(where: { $0.identity == identity }) == true else { throw GridError.stale }
@@ -2065,7 +2073,10 @@ public final class DynamicEngine {
                   let desktop = observed,
                   let display = desktop.displays.first(where: { $0.monitor == live.monitor || desktop.visible[$0.monitor] == live.workspace })
                       ?? desktop.displays.first(where: { $0.id == space.preferredDisplay }) ?? desktop.displays.first else { throw GridError.stale }
-            let layout = try snapshot(space).changingMode(of: live, to: mode, in: space, display: display, history: map.undo)
+            var layout = try snapshot(space).changingMode(of: live, to: mode, in: space, display: display, history: map.undo)
+            if mode == .floating, desktop.visible[display.monitor] == live.workspace, desktop.nativeVisible?[display.monitor] == nil {
+                layout.focus = live.id
+            }
             try backend.restore(workspace: live.workspace, snapshot: layout.json())
             guard let changed = try readDesktop().windows?.first(where: { $0.identity == live.identity }),
                   changed.canChangeMode, changed.workspace == live.workspace, changed.mode == mode else {
