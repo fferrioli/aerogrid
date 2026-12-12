@@ -130,3 +130,55 @@ import XCTest
         XCTAssertTrue(revealed(2), "Keyboard movement must reveal the other end of the board")
     }
 }
+
+extension OrganizerBoardTests {
+    func testSingleCardCanSwitchToOtherScreenAndBackWithoutMenu() throws {
+        _ = NSApplication.shared
+        let model = try OrganizerSandbox.model()
+        defer { try? FileManager.default.removeItem(at: model.directory) }
+        model.showSettings = {}
+        model.configuration.targeting = .focused
+        model.desktop?.focusedMonitor = 2
+        model.desktop?.displays[0].name = String(repeating: "Ultra wide ", count: 12)
+        let displays = try XCTUnwrap(model.desktop?.displays)
+        let builtin = displays[1]
+        XCTAssertEqual(model.boardSpaces(builtin).count, 1)
+        let compact = MapPresentation.panelSize(displays: [builtin], model: model, editable: true)
+        let panel = OrganizerPanel(contentRect: CGRect(origin: .zero, size: compact),
+                                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: OverviewView(model: model))
+        panel.contentView = host
+        panel.organizer = model
+        model.resizeOverview = { [weak panel] in panel?.setContentSize($0) }
+        defer { panel.contentView = nil }
+        func settle() {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.06))
+            host.layoutSubtreeIfNeeded()
+        }
+        func choose(_ key: String, _ code: UInt16) throws {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                windowNumber: panel.windowNumber, context: nil, characters: key,
+                charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+            XCTAssertTrue(host.performKeyEquivalent(with: event))
+            settle()
+        }
+        settle()
+        XCTAssertEqual(model.organizerDisplayID, builtin.id)
+        XCTAssertEqual(host.frame.size, compact)
+        model.keyboardSelection = model.boardSelection(on: builtin)
+        try choose("1", 18)
+        XCTAssertNil(model.keyboardSelection)
+        XCTAssertEqual(model.organizerDisplayID, displays[0].id)
+        XCTAssertGreaterThan(host.frame.width, compact.width)
+        try choose("0", 29)
+        XCTAssertNil(model.organizerDisplayID)
+        XCTAssertEqual(host.frame.size, MapPresentation.panelSize(displays: displays, model: model, editable: true))
+        try choose("2", 19)
+        XCTAssertEqual(model.organizerDisplayID, builtin.id)
+        XCTAssertEqual(host.frame.size, compact)
+        model.desktop?.displays.removeLast()
+        settle()
+        XCTAssertEqual(model.organizerDisplayID, displays[0].id)
+    }
+}

@@ -66,3 +66,33 @@ extension WindowModeTests {
         XCTAssertNil(covered([row(23, 55, x: 999999), row(12, 31, x: 999999)]))
     }
 }
+
+extension WindowModeTests {
+    func testPinDoesNotActivateOnAppearanceOrPassThroughAndHandsOffOnlyOnce() throws {
+        _ = NSApplication.shared
+        let surface = PinSurface(size: CGSize(width: 240, height: 120), owner: WindowIdentity(id: 1, pid: 4, boot: "fixture"))
+        let panel = NSPanel(contentRect: surface.bounds, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.contentView = surface
+        defer { panel.contentView = nil }
+        var activations = 0
+        surface.activate = { activations += 1 }
+        func mouse(_ type: NSEvent.EventType, x: CGFloat = 24) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: CGPoint(x: x, y: 20), modifierFlags: .shift,
+                timestamp: 0, windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0))
+        }
+        XCTAssertFalse(surface.handingOff)
+        XCTAssertTrue(surface.subviews.isEmpty, "There must be no banner over the controls")
+        surface.mouseDown(with: try mouse(.leftMouseDown))
+        surface.mouseUp(with: try mouse(.leftMouseUp, x: 300))
+        XCTAssertEqual(activations, 0)
+        surface.mouseDown(with: try mouse(.leftMouseDown))
+        surface.mouseUp(with: try mouse(.leftMouseUp))
+        surface.mouseDown(with: try mouse(.leftMouseDown))
+        surface.mouseUp(with: try mouse(.leftMouseUp))
+        XCTAssertTrue(surface.handingOff)
+        XCTAssertEqual(activations, 1)
+        surface.stop()
+        XCTAssertFalse(surface.current.value)
+        XCTAssertNil(surface.activate)
+    }
+}

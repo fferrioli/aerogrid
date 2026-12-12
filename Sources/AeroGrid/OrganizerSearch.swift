@@ -100,8 +100,8 @@ struct OrganizerSearchView: View {
                     .textFieldStyle(.plain).font(.title3).focused($focused)
                     .onSubmit { if let selection { model.openResult(selection) } }
                 Button { model.organizerSearch = nil } label: { Image(systemName: "xmark.circle.fill") }
-                    .buttonStyle(.plain).foregroundStyle(.secondary).help("Volver al mapa (Esc)").accessibilityLabel("Volver al mapa")
-            }.padding(.horizontal, 8).frame(height: 32)
+                    .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Volver al mapa").toolbarTip("Volver al mapa  Esc")
+            }.padding(.horizontal, 8).frame(height: 32).zIndex(1)
             Divider()
             if results.isEmpty {
                 ContentUnavailableView("Sin resultados", systemImage: "magnifyingglass",

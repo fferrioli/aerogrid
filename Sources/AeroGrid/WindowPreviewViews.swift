@@ -17,7 +17,7 @@ struct PreviewControls: View {
                 Button("Volver a comprobar") { preferences.refresh() }
                 Button("Mostrar solo íconos") { preferences.setEnabled(false) }
             } else {
-                Text("Solo en memoria mientras el mapa está abierto")
+                Text("Miniaturas en memoria hasta 15 s al cerrar")
                 Button("Activar vistas previas…") { preferences.setEnabled(true) }
             }
         } label: {
@@ -31,7 +31,7 @@ struct PreviewControls: View {
                 }
         }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             .accessibilityLabel("Vistas previas de ventanas")
-            .help(session.unavailable ? "No se pudieron cargar las imágenes. Volvé a intentarlo." : "Vistas previas de ventanas")
+            .toolbarTip(session.unavailable ? "Reintentar vistas previas" : "Vistas previas de ventanas")
     }
 }
 
@@ -41,7 +41,11 @@ struct PreviewSettings: View {
         VStack(alignment: .leading, spacing: 6) {
             Toggle("Mostrar vistas previas de las ventanas", isOn: Binding(
                 get: { preferences.enabled }, set: { preferences.setEnabled($0) }))
-            Text("Usa Grabación de pantalla para mostrar imágenes en el mapa y el buscador. Las imágenes se descartan al cerrar el panel.")
+            if preferences.enabled {
+                Toggle("Reutilizar miniaturas durante 15 segundos", isOn: Binding(
+                    get: { preferences.reuseThumbnails }, set: { preferences.reuseThumbnails = $0 }))
+            }
+            Text("Usa Grabación de pantalla para el mapa y el buscador. Las imágenes quedan solo en memoria. Si desactivás la reutilización, se descartan al cerrar.")
                 .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
             if preferences.enabled && !preferences.authorized {
                 Text("Autorizá AeroGrid en Privacidad y seguridad → Grabación de pantalla y audio del sistema. Si macOS lo pide, cerrá y volvé a abrir AeroGrid.")
@@ -85,7 +89,7 @@ extension View {
             .onAppear { model.previewPreferences.refresh() }
             .task(id: request) {
                 await session.load(request.windows, enlarged: request.enlarged,
-                                   permission: model.previewPreferences, discover: model.previewSource)
+                                   permission: model.previewPreferences, revision: request.revision, discover: model.previewSource)
             }
             .onDisappear { session.clear() }
     }

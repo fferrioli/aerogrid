@@ -108,3 +108,101 @@ import XCTest
         XCTAssertTrue(PreviewRequest(model: model, displays: displays).windows.isEmpty)
     }
 }
+
+extension WindowPreviewTests {
+    private func thumbnail() throws -> CGImage {
+        try XCTUnwrap(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage())
+    }
+
+    func testBoundedParallelLoadingAndReopeningAcrossPanels() async throws {
+        let prefs = preferences()
+        prefs.setEnabled(true)
+        let picture = try thumbnail()
+        let ids = (0..<10).map { WindowIdentity(id: UInt32($0 + 1), pid: 8, boot: "session") }
+        var discoveries = 0, captures = 0, inFlight = 0, peak = 0
+        let source: PreviewSession.Discover = {
+            discoveries += 1
+            return { _, _ in
+                inFlight += 1
+                peak = max(inFlight, peak)
+                captures += 1
+                try? await Task.sleep(for: .milliseconds(10))
+                inFlight -= 1
+                return picture
+            }
+        }
+        let hud = PreviewSession()
+        await hud.load([ids[0]] + ids, enlarged: false, permission: prefs, discover: source)
+        XCTAssertEqual(peak, PreviewSession.concurrency)
+        XCTAssertEqual(captures, ids.count)
+        hud.clear()
+        let map = PreviewSession()
+        await map.load(ids.reversed(), enlarged: false, permission: prefs, discover: source)
+        XCTAssertEqual(map.images.count, ids.count)
+        XCTAssertEqual(discoveries, 1)
+        XCTAssertEqual(captures, ids.count)
+        // Manual refresh bypasses the freshness window. The old thumbnail is
+        // visible while refreshing but must disappear if the window is protected.
+        await map.load([ids[0]], enlarged: false, permission: prefs, revision: 1) {
+            XCTAssertNotNil(map.images[ids[0]])
+            return { _, _ in nil }
+        }
+        XCTAssertTrue(map.unavailable)
+        XCTAssertNil(prefs.cache.entries[ids[0]])
+        await map.load([ids[1]], enlarged: false, permission: prefs, revision: 1, discover: source)
+        XCTAssertEqual(discoveries, 1)
+    }
+
+    func testLargerSearchImageIsNeverRetainedAndDisableFlushesCache() async throws {
+        let prefs = preferences()
+        prefs.setEnabled(true)
+        let small = try thumbnail(), large = try thumbnail()
+        let session = PreviewSession()
+        await session.load([id], enlarged: false, permission: prefs) { { _, _ in small } }
+        await session.load([id], enlarged: true, permission: prefs) {
+            XCTAssertTrue(session.images[self.id] === small)
+            return { _, limit in XCTAssertEqual(limit, 960); return large }
+        }
+        XCTAssertTrue(session.images[id] === large)
+        XCTAssertTrue(prefs.cache.entries[id]?.image === small)
+        prefs.reuseThumbnails = false
+        XCTAssertTrue(prefs.cache.entries.isEmpty)
+        await session.load([id], enlarged: false, permission: prefs) { { _, _ in small } }
+        XCTAssertTrue(session.images[id] === small)
+        XCTAssertTrue(prefs.cache.entries.isEmpty)
+        prefs.reuseThumbnails = true
+        await session.load([id], enlarged: false, permission: prefs) { { _, _ in small } }
+        prefs.setEnabled(false)
+        XCTAssertTrue(prefs.cache.entries.isEmpty)
+    }
+
+    func testExpiryOwnerChangeAndLateResultsCannotRestoreOldContent() async throws {
+        let picture = try thumbnail()
+        let cache = ThumbnailCache(lifetime: 0.025)
+        cache.store(picture, for: id)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(cache.entries.isEmpty, "Expiry must run without reopening the panel")
+        let other = WindowIdentity(id: id.id, pid: id.pid, boot: "next-session")
+        cache.store(picture, for: id)
+        cache.retain([other])
+        cache.store(picture, for: id)
+        XCTAssertTrue(cache.entries.isEmpty)
+
+        var allowed = true
+        let prefs = preferences({ allowed })
+        prefs.setEnabled(true)
+        let session = PreviewSession()
+        await session.load([id], enlarged: false, permission: prefs) {
+            { _, _ in session.clear(); return picture }
+        }
+        XCTAssertTrue(prefs.cache.entries.isEmpty)
+        await session.load([id], enlarged: false, permission: prefs) {
+            { _, _ in allowed = false; return picture }
+        }
+        XCTAssertFalse(prefs.active)
+        XCTAssertTrue(session.images.isEmpty)
+        XCTAssertTrue(prefs.cache.entries.isEmpty)
+    }
+}
