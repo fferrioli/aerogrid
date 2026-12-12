@@ -67,7 +67,7 @@ func _normalizeLayoutReason(
                                 continue
                             case .normal:
                                 gridFullscreenUnknownTracker.clear(windowID: window.windowId)
-                                if gridApplyFullscreenExit(window, home: workspace) { continue }
+                                if try await gridApplyFullscreenExit(window, home: workspace) { continue }
                             case .unknown:
                                 if !gridFullscreenUnknownTracker.shouldExit(windowID: window.windowId, now: now) {
                                     continue

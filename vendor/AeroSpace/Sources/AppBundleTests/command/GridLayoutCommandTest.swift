@@ -992,6 +992,18 @@ private final class GridStatusTestWindow: Window {
         XCTAssertNil(inventory[0]["ruled"])
     }
 
+    func testDeferredActivationCannotRaiseAnotherWindowOfTheSameApp() {
+        let workspace = Workspace.get(byName: "native-focus")
+        let first = TestWindow.new(id: 12, parent: workspace.macOsNativeFullscreenWindowsContainer)
+        let second = TestWindow.new(id: 13, parent: workspace.macOsNativeFullscreenWindowsContainer)
+        let home = GridWindowHome(id: 12, pid: first.app.pid, boot: "current", workspace: workspace.name, floating: false)
+        let target = GridDeferredNativeWindow(home: home, monitor: 1, appName: "Fixture", bundleID: "fixture")
+        XCTAssertTrue(target.owns(first, in: workspace))
+        XCTAssertFalse(target.owns(second, in: workspace))
+        first.bind(to: workspace.rootTilingContainer, adaptiveWeight: 1, index: INDEX_BIND_LAST)
+        XCTAssertFalse(target.owns(first, in: workspace))
+    }
+
     func testDeferredInventoryIncludesFullscreenNativeSpace() {
         let home = GridWindowHome(id: 99, pid: 4, boot: "test", workspace: "grid-home", floating: false)
         let deferred = GridDeferredNativeWindow(home: home, monitor: 1, appName: "", bundleID: "")

@@ -127,6 +127,10 @@ struct GridDeferredNativeWindow {
     func matches(workspace: String, monitor: Int) -> Bool {
         home.workspace == workspace && self.monitor == monitor
     }
+    @MainActor func owns(_ window: Window, in workspace: Workspace) -> Bool {
+        window.windowId == home.id && window.app.pid == home.pid && home.workspace == workspace.name &&
+            window.parent === workspace.macOsNativeFullscreenWindowsContainer
+    }
 }
 @MainActor private var gridPendingHomePruning: [UInt32: GridPendingHomePruning] = [:]
 @MainActor private var gridPendingWindowHomes: [UInt32: GridWindowHome] = [:]
@@ -401,12 +405,19 @@ struct GridLayoutCommand: Command {
                         gridPendingWorkspaces.insert(ws.name)
                         defer { gridPendingWorkspaces.remove(ws.name) }
                         try await gridActivateUndiscoveredNativeWindow(id, monitor: monitor)
-                        if let app = NSRunningApplication(processIdentifier: deferred.home.pid),
-                           let macApp = try await MacApp.getOrRegister(app) {
-                            _ = try await macApp.getFocusedWindow(.nonCancellable)
-                            try await normalizeLayoutReason()
+                        guard let app = NSRunningApplication(processIdentifier: deferred.home.pid), !app.isTerminated else {
+                            return .fail(io.err("Fullscreen window owner exited"))
                         }
-                        guard gridNativeWindowIsVisible(id) else { return .fail(io.err("Fullscreen destination did not become visible")) }
+                        let macApp = try await MacApp.getOrRegister(app)
+                        let selected = try await macApp?.gridDiscoverWindow(id)
+                        guard gridNativeWindowIsVisible(id),
+                              gridNativeMonitor(windowID: id)?.monitorId_oneBased == request.monitor else {
+                            return .fail(io.err("Fullscreen destination did not become visible"))
+                        }
+                        if let selected, deferred.owns(selected, in: ws) {
+                            _ = selected.focusWindow()
+                            selected.nativeFocus()
+                        }
                     }
                     return .succ
                 }
@@ -751,7 +762,7 @@ struct GridActivationTarget: Codable {
     var monitor: Int
     var window: UInt32?
 }
-struct GridMoveIdentity: Codable {
+struct GridMoveIdentity: Codable, Equatable {
     var id: UInt32
     var pid: Int32
     var boot: String

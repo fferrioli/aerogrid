@@ -17,11 +17,17 @@ final class GridFullscreenExitTest: XCTestCase {
         XCTAssertNotNil(GridFullscreenExit.validated([plan], boot: "current"))
         let displays = [GridNativeDisplay(id: "laptop", current: 1, spaces: [(1, 0)]),
                         GridNativeDisplay(id: "external", current: 2, spaces: [(2, 0), (3, 4)])]
-        XCTAssertTrue(plan.matchesNormalSpace(displays, spaces: [2]))
-        XCTAssertFalse(plan.matchesNormalSpace(displays, spaces: [3]))
-        XCTAssertFalse(plan.matchesNormalSpace(displays, spaces: [1]))
-        XCTAssertFalse(plan.matchesNormalSpace(displays, spaces: [1, 2]))
-        XCTAssertFalse(plan.matchesNormalSpace(nil, spaces: nil))
+        XCTAssertEqual(plan.placement(displays, spaces: [2]), .ready)
+        XCTAssertEqual(plan.placement(displays, spaces: [3]), .incompatible)
+        XCTAssertEqual(plan.placement(displays, spaces: [1]), .incompatible)
+        XCTAssertEqual(plan.placement(displays, spaces: [1, 2]), .incompatible)
+        XCTAssertEqual(plan.placement(nil, spaces: nil), .incompatible)
+        var transition = displays
+        transition[1].current = 3
+        XCTAssertEqual(plan.placement(transition, spaces: [2]), .settling)
+        transition[1].spaces.append((4, 0))
+        transition[1].current = 4
+        XCTAssertEqual(plan.placement(transition, spaces: [2]), .incompatible)
     }
 
     func testEditedExitBindsOnceAndLeavesSiblingTreeUntouched() throws {

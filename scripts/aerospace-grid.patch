@@ -155,15 +155,15 @@ index c611f75..42e61af 100644
              case .layout:
 diff --git a/Sources/AppBundle/command/impl/GridFullscreenExit.swift b/Sources/AppBundle/command/impl/GridFullscreenExit.swift
 new file mode 100644
-index 0000000..d97b6d9
+index 0000000..215b427
 --- /dev/null
 +++ b/Sources/AppBundle/command/impl/GridFullscreenExit.swift
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,77 @@
 +import AppKit
 +
 +/// One-shot instructions for a visible fullscreen whose card was explicitly
 +/// separated from its normal siblings. Never persisted by the backend.
-+struct GridFullscreenExit: Codable {
++struct GridFullscreenExit: Codable, Equatable {
 +    let window: GridMoveIdentity
 +    let source: String
 +    let destination: String
@@ -179,9 +179,16 @@ index 0000000..d97b6d9
 +        return Dictionary(uniqueKeysWithValues: plans.map { ($0.window.id, $0) })
 +    }
 +
-+    func matchesNormalSpace(_ displays: [GridNativeDisplay]?, spaces: [UInt64]?) -> Bool {
-+        guard let display = displays?.first(where: { $0.id == displayID }), spaces == [display.current] else { return false }
-+        return display.spaces.contains { $0.id == display.current && $0.type == 0 }
++    enum Placement { case ready, settling, incompatible }
++
++    func placement(_ displays: [GridNativeDisplay]?, spaces: [UInt64]?) -> Placement {
++        guard let display = displays?.first(where: { $0.id == displayID }),
++              let spaces, spaces.count == 1,
++              display.spaces.contains(where: { $0.id == spaces[0] && $0.type == 0 }) else { return .incompatible }
++        if display.current == spaces[0] { return .ready }
++        // Dock publishes the normal window membership before changing the
++        // current Space. A different normal desktop is a real navigation.
++        return display.spaces.contains { $0.id == display.current && $0.type == 4 } ? .settling : .incompatible
 +    }
 +
 +    @MainActor func matches(_ live: Window, in home: Workspace) -> Bool {
@@ -213,18 +220,28 @@ index 0000000..d97b6d9
 +
 +@MainActor var gridFullscreenExits: [UInt32: GridFullscreenExit] = [:]
 +
-+@MainActor func gridApplyFullscreenExit(_ window: Window, home: Workspace) -> Bool {
-+    guard let plan = gridFullscreenExits.removeValue(forKey: window.windowId),
-+          !gridSessionIsLocked(), plan.matchesNormalSpace(nativeDisplays(), spaces: gridWindowSpaceIDs(window.windowId)),
-+          let monitor = gridMonitor(displayID: plan.displayID) else { return false }
-+    return plan.apply(to: window, in: home, monitor: monitor)
++@MainActor func gridApplyFullscreenExit(_ window: Window, home: Workspace) async throws -> Bool {
++    guard let plan = gridFullscreenExits[window.windowId], plan.matches(window, in: home) else { return false }
++    for attempt in 0...12 {
++        guard plan.matches(window, in: home) else { return true } // another refresh already moved it
++        guard gridFullscreenExits[window.windowId] == plan, !gridSessionIsLocked() else { return false }
++        let placement = plan.placement(nativeDisplays(), spaces: gridWindowSpaceIDs(window.windowId))
++        if placement == .settling && attempt < 12 {
++            try await Task.sleep(for: .milliseconds(30))
++            continue
++        }
++        gridFullscreenExits[window.windowId] = nil
++        guard placement == .ready, let monitor = gridMonitor(displayID: plan.displayID) else { return false }
++        return plan.apply(to: window, in: home, monitor: monitor)
++    }
++    return false
 +}
 diff --git a/Sources/AppBundle/command/impl/GridLayoutCommand.swift b/Sources/AppBundle/command/impl/GridLayoutCommand.swift
 new file mode 100644
-index 0000000..21d6397
+index 0000000..b0f1036
 --- /dev/null
 +++ b/Sources/AppBundle/command/impl/GridLayoutCommand.swift
-@@ -0,0 +1,758 @@
+@@ -0,0 +1,769 @@
 +// AeroGrid's versioned, narrowly scoped layout snapshot extension.
 +import AppKit
 +import Common
@@ -353,6 +370,10 @@ index 0000000..21d6397
 +    }
 +    func matches(workspace: String, monitor: Int) -> Bool {
 +        home.workspace == workspace && self.monitor == monitor
++    }
++    @MainActor func owns(_ window: Window, in workspace: Workspace) -> Bool {
++        window.windowId == home.id && window.app.pid == home.pid && home.workspace == workspace.name &&
++            window.parent === workspace.macOsNativeFullscreenWindowsContainer
 +    }
 +}
 +@MainActor private var gridPendingHomePruning: [UInt32: GridPendingHomePruning] = [:]
@@ -628,12 +649,19 @@ index 0000000..21d6397
 +                        gridPendingWorkspaces.insert(ws.name)
 +                        defer { gridPendingWorkspaces.remove(ws.name) }
 +                        try await gridActivateUndiscoveredNativeWindow(id, monitor: monitor)
-+                        if let app = NSRunningApplication(processIdentifier: deferred.home.pid),
-+                           let macApp = try await MacApp.getOrRegister(app) {
-+                            _ = try await macApp.getFocusedWindow(.nonCancellable)
-+                            try await normalizeLayoutReason()
++                        guard let app = NSRunningApplication(processIdentifier: deferred.home.pid), !app.isTerminated else {
++                            return .fail(io.err("Fullscreen window owner exited"))
 +                        }
-+                        guard gridNativeWindowIsVisible(id) else { return .fail(io.err("Fullscreen destination did not become visible")) }
++                        let macApp = try await MacApp.getOrRegister(app)
++                        let selected = try await macApp?.gridDiscoverWindow(id)
++                        guard gridNativeWindowIsVisible(id),
++                              gridNativeMonitor(windowID: id)?.monitorId_oneBased == request.monitor else {
++                            return .fail(io.err("Fullscreen destination did not become visible"))
++                        }
++                        if let selected, deferred.owns(selected, in: ws) {
++                            _ = selected.focusWindow()
++                            selected.nativeFocus()
++                        }
 +                    }
 +                    return .succ
 +                }
@@ -978,7 +1006,7 @@ index 0000000..21d6397
 +    var monitor: Int
 +    var window: UInt32?
 +}
-+struct GridMoveIdentity: Codable {
++struct GridMoveIdentity: Codable, Equatable {
 +    var id: UInt32
 +    var pid: Int32
 +    var boot: String
@@ -1602,7 +1630,7 @@ index 5e10321..7a716b8 100644
  
      for window in MacWindow.allWindows {
 diff --git a/Sources/AppBundle/normalizeLayoutReason.swift b/Sources/AppBundle/normalizeLayoutReason.swift
-index 3069eff..a78bc78 100644
+index 3069eff..4667784 100644
 --- a/Sources/AppBundle/normalizeLayoutReason.swift
 +++ b/Sources/AppBundle/normalizeLayoutReason.swift
 @@ -1,3 +1,5 @@
@@ -1662,7 +1690,7 @@ index 3069eff..a78bc78 100644
 +                                continue
 +                            case .normal:
 +                                gridFullscreenUnknownTracker.clear(windowID: window.windowId)
-+                                if gridApplyFullscreenExit(window, home: workspace) { continue }
++                                if try await gridApplyFullscreenExit(window, home: workspace) { continue }
 +                            case .unknown:
 +                                if !gridFullscreenUnknownTracker.shouldExit(windowID: window.windowId, now: now) {
 +                                    continue
@@ -1699,7 +1727,7 @@ index fc7bed7..0e1f297 100644
              await answerToClient(
                  exitCode: EXIT_CODE_TWO,
 diff --git a/Sources/AppBundle/tree/MacApp.swift b/Sources/AppBundle/tree/MacApp.swift
-index 94abdf7..d945fe3 100644
+index 94abdf7..da2f81e 100644
 --- a/Sources/AppBundle/tree/MacApp.swift
 +++ b/Sources/AppBundle/tree/MacApp.swift
 @@ -49,6 +49,8 @@ final class MacApp: AbstractApp {
@@ -1711,7 +1739,7 @@ index 94abdf7..d945fe3 100644
          let pid = nsApp.processIdentifier
          // AX requests crash if you send them to yourself
          if pid == myPid { return nil }
-@@ -116,6 +118,14 @@ final class MacApp: AbstractApp {
+@@ -116,6 +118,28 @@ final class MacApp: AbstractApp {
          }
      }
  
@@ -1723,10 +1751,24 @@ index 94abdf7..d945fe3 100644
 +        }
 +    }
 +
++    /// A native Space switch can leave another window of this app focused.
++    /// Register only the requested window if AX now exposes it.
++    @MainActor func gridDiscoverWindow(_ id: UInt32) async throws -> MacWindow? {
++        if let existing = MacWindow.allWindowsMap[id] { return existing.macApp === self ? existing : nil }
++        let found = try await thread?.runInLoop(.nonCancellable) { [nsApp, axApp, windows] job in
++            for (candidate, element) in axApp.threadGuarded.get(Ax.windowsAttr) ?? [] where candidate == id {
++                return try windows.threadGuarded.getOrRegisterAxWindow(windowId: id, element, nsApp, job) != nil
++            }
++            return false
++        }
++        guard found == true else { return nil }
++        return try await MacWindow.getOrRegister(windowId: id, macApp: self)
++    }
++
      // todo merge together with detectNewWindows
      func getFocusedWindow(_ cm: CancellationMode) async throws -> Window? {
          let windowId = try await thread?.runInLoop(cm) { [nsApp, axApp, windows] job in
-@@ -127,8 +137,8 @@ final class MacApp: AbstractApp {
+@@ -127,8 +151,8 @@ final class MacApp: AbstractApp {
          return try await MacWindow.getOrRegister(windowId: windowId, macApp: self)
      }
  
@@ -1737,7 +1779,7 @@ index 94abdf7..d945fe3 100644
          MacApp.focusJob?.cancel()
          // Performance optimization. If possible avoid doing AX requests
          // (important for apps which are slow at responding even such basic AX requests. E.g. Godot)
-@@ -137,13 +147,18 @@ final class MacApp: AbstractApp {
+@@ -137,13 +161,18 @@ final class MacApp: AbstractApp {
              (lastNativeFocusedWindowId == windowId || windowsCount == 1)
          {
              nsApp.activate(options: .activateIgnoringOtherApps)
@@ -1757,7 +1799,7 @@ index 94abdf7..d945fe3 100644
          }
      }
  
-@@ -264,11 +279,12 @@ final class MacApp: AbstractApp {
+@@ -264,11 +293,12 @@ final class MacApp: AbstractApp {
                  await app.destroy()
              }
          }
@@ -1771,7 +1813,7 @@ index 94abdf7..d945fe3 100644
                  }
              }
              // Register new apps
-@@ -297,7 +313,7 @@ final class MacApp: AbstractApp {
+@@ -297,7 +327,7 @@ final class MacApp: AbstractApp {
          }
      }
  
@@ -1780,7 +1822,7 @@ index 94abdf7..d945fe3 100644
          if nsApp.isTerminated {
              await destroy()
              return []
-@@ -308,7 +324,7 @@ final class MacApp: AbstractApp {
+@@ -308,7 +338,7 @@ final class MacApp: AbstractApp {
              var dead = [UInt32: AxWindow]()
              // Second line of defence against lock screen. See the first line of defence: closedWindowsCache
              // Second and third lines of defence are technically needed only to avoid potential flickering
@@ -2300,10 +2342,10 @@ index 0000000..ac1db6e
 +}
 diff --git a/Sources/AppBundleTests/GridFullscreenExitTest.swift b/Sources/AppBundleTests/GridFullscreenExitTest.swift
 new file mode 100644
-index 0000000..65afc30
+index 0000000..6be5585
 --- /dev/null
 +++ b/Sources/AppBundleTests/GridFullscreenExitTest.swift
-@@ -0,0 +1,246 @@
+@@ -0,0 +1,252 @@
 +@testable import AppBundle
 +import XCTest
 +
@@ -2323,11 +2365,17 @@ index 0000000..65afc30
 +        XCTAssertNotNil(GridFullscreenExit.validated([plan], boot: "current"))
 +        let displays = [GridNativeDisplay(id: "laptop", current: 1, spaces: [(1, 0)]),
 +                        GridNativeDisplay(id: "external", current: 2, spaces: [(2, 0), (3, 4)])]
-+        XCTAssertTrue(plan.matchesNormalSpace(displays, spaces: [2]))
-+        XCTAssertFalse(plan.matchesNormalSpace(displays, spaces: [3]))
-+        XCTAssertFalse(plan.matchesNormalSpace(displays, spaces: [1]))
-+        XCTAssertFalse(plan.matchesNormalSpace(displays, spaces: [1, 2]))
-+        XCTAssertFalse(plan.matchesNormalSpace(nil, spaces: nil))
++        XCTAssertEqual(plan.placement(displays, spaces: [2]), .ready)
++        XCTAssertEqual(plan.placement(displays, spaces: [3]), .incompatible)
++        XCTAssertEqual(plan.placement(displays, spaces: [1]), .incompatible)
++        XCTAssertEqual(plan.placement(displays, spaces: [1, 2]), .incompatible)
++        XCTAssertEqual(plan.placement(nil, spaces: nil), .incompatible)
++        var transition = displays
++        transition[1].current = 3
++        XCTAssertEqual(plan.placement(transition, spaces: [2]), .settling)
++        transition[1].spaces.append((4, 0))
++        transition[1].current = 4
++        XCTAssertEqual(plan.placement(transition, spaces: [2]), .incompatible)
 +    }
 +
 +    func testEditedExitBindsOnceAndLeavesSiblingTreeUntouched() throws {
@@ -2615,10 +2663,10 @@ index 0000000..68df680
 +}
 diff --git a/Sources/AppBundleTests/command/GridLayoutCommandTest.swift b/Sources/AppBundleTests/command/GridLayoutCommandTest.swift
 new file mode 100644
-index 0000000..1284a12
+index 0000000..5ffefa9
 --- /dev/null
 +++ b/Sources/AppBundleTests/command/GridLayoutCommandTest.swift
-@@ -0,0 +1,1001 @@
+@@ -0,0 +1,1013 @@
 +@testable import AppBundle
 +import Common
 +import CoreGraphics
@@ -3611,6 +3659,18 @@ index 0000000..1284a12
 +        let inventory = try await statusInventory(ownsBackendUI: false)
 +        XCTAssertEqual(inventory.count, 1)
 +        XCTAssertNil(inventory[0]["ruled"])
++    }
++
++    func testDeferredActivationCannotRaiseAnotherWindowOfTheSameApp() {
++        let workspace = Workspace.get(byName: "native-focus")
++        let first = TestWindow.new(id: 12, parent: workspace.macOsNativeFullscreenWindowsContainer)
++        let second = TestWindow.new(id: 13, parent: workspace.macOsNativeFullscreenWindowsContainer)
++        let home = GridWindowHome(id: 12, pid: first.app.pid, boot: "current", workspace: workspace.name, floating: false)
++        let target = GridDeferredNativeWindow(home: home, monitor: 1, appName: "Fixture", bundleID: "fixture")
++        XCTAssertTrue(target.owns(first, in: workspace))
++        XCTAssertFalse(target.owns(second, in: workspace))
++        first.bind(to: workspace.rootTilingContainer, adaptiveWeight: 1, index: INDEX_BIND_LAST)
++        XCTAssertFalse(target.owns(first, in: workspace))
 +    }
 +
 +    func testDeferredInventoryIncludesFullscreenNativeSpace() {
