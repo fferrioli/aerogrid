@@ -19,7 +19,7 @@ app=.build/release/AeroGrid
 "$app" --render-organizer dist/verification/search.png --search
 "$app" --render-organizer dist/verification/thumbnails.png --thumbnails
 "$app" --render-organizer dist/verification/search-preview.png --search-preview
-for page in general spaces gestures advanced; do
+for page in general spaces gestures advanced guide; do
     "$app" --render-settings "$page" "dist/verification/$page.png"
 done
 if [[ ${1:-} == --install ]]; then

@@ -38,22 +38,24 @@ struct PreviewControls: View {
 struct PreviewSettings: View {
     let preferences: PreviewPreferences
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Toggle("Mostrar vistas previas de las ventanas", isOn: Binding(
-                get: { preferences.enabled }, set: { preferences.setEnabled($0) }))
-            if preferences.enabled {
-                Toggle("Reutilizar miniaturas durante 15 segundos", isOn: Binding(
-                    get: { preferences.reuseThumbnails }, set: { preferences.reuseThumbnails = $0 }))
-            }
-            Text("Usa Grabación de pantalla para el mapa y el buscador. Las imágenes quedan solo en memoria. Si desactivás la reutilización, se descartan al cerrar.")
-                .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsSwitch(symbol: "photo.on.rectangle", title: "Mostrar el contenido de las ventanas",
+                           detail: "El mapa y el buscador usan el permiso de Grabación de pantalla.",
+                           isOn: Binding(get: { preferences.enabled }, set: { preferences.setEnabled($0) }))
             if preferences.enabled && !preferences.authorized {
-                Text("Autorizá AeroGrid en Privacidad y seguridad → Grabación de pantalla y audio del sistema. Si macOS lo pide, cerrá y volvé a abrir AeroGrid.")
-                    .font(.callout).fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    Button("Abrir Privacidad y seguridad…") { preferences.openPrivacySettings() }
-                    Button("Volver a comprobar") { preferences.refresh() }
-                }
+                VStack(alignment: .leading, spacing: 9) {
+                    Text("Autorizá AeroGrid en Privacidad y seguridad → Grabación de pantalla y audio del sistema. Si macOS lo pide, cerrá y volvé a abrir AeroGrid.")
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Abrir Privacidad y seguridad…") { preferences.openPrivacySettings() }
+                        Button("Volver a comprobar") { preferences.refresh() }
+                    }
+                }.padding(.horizontal, 16).padding(.bottom, 12)
+            } else if preferences.active {
+                SettingsDivider()
+                SettingsSwitch(symbol: "clock.arrow.circlepath", title: "Reutilizar miniaturas durante 15 segundos",
+                               detail: preferences.reuseThumbnails ? "El mapa se abre más rápido. Las imágenes quedan solo en memoria." : "Las imágenes se descartan al cerrar el panel.",
+                               isOn: Binding(get: { preferences.reuseThumbnails }, set: { preferences.reuseThumbnails = $0 }))
             }
         }
         .onAppear { preferences.refresh() }

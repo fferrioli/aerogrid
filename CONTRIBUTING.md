@@ -40,7 +40,7 @@ The ordinary controller drains pending work and quits while the installed backen
 
 Ctrl-C and termination trigger the same cleanup. If a runner is force-killed, or native restoration fails, reconnect the original displays and run `python3 scripts/run-live-smoke.py --recover` before restarting AeroGrid. Keep the recorded native Spaces available for recovery. Raw reports stay local. Run directories can be removed after recovery completes.
 
-To verify the installed diagnostics opt-out separately, disable **Registrar ubicación de ventanas y espacios**, make an ordinary window change, and check that both history files remain byte-for-byte unchanged. Restart AeroGrid to confirm the toggle stays off. Turn it back on to check that the next observable state starts new checkpoints.
+To verify the installed diagnostics opt-out separately, disable **Registrar ventanas y espacios**, make an ordinary window change, and check that both history files remain byte-for-byte unchanged. Restart AeroGrid to confirm the toggle stays off. Turn it back on to check that the next observable state starts new checkpoints.
 
 For frontend CPU changes, `AeroGrid --benchmark-idle REPORT.json` measures process CPU and model publications with visible settings, hidden settings, and no UI. It uses 12 fictional windows, a fake backend, and a deliberately frequent 0.5-second poll. Do not equate these short synthetic measurements with a long-running user's Activity Monitor reading. Unchanged polls must produce no UI publications; real focus/layout changes and corroborated release settlement must still propagate.
 
