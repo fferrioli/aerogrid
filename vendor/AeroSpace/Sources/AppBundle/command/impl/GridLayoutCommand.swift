@@ -194,6 +194,23 @@ struct GridMinimumWidthTracker {
     gridFullscreenUnknownTracker.clear(windowID: id)
 }
 
+/// During AX rediscovery the global closed-window cache would briefly
+/// restore a fullscreen as a float and replay every monitor's old layout.
+/// Install its exact retained home before that cache, or a cancellable
+/// refresh, gets a chance to discard the original parent kind.
+@MainActor func gridReattachNativeWindow(
+    _ window: Window,
+    ownsBackendUI: Bool = gridOwnsBackendUI(),
+    nativeSpaceKind: @MainActor (UInt32) -> GridNativeSpaceKind = { gridNativeSpaceKind(windowID: $0) },
+) -> Bool {
+    guard ownsBackendUI, let home = gridPendingWindowHomes[window.windowId],
+          home.pid == window.app.pid, home.boot == gridBootIdentity(),
+          window.parent is TilingContainer || window.parent is FloatingWindowsContainer,
+          nativeSpaceKind(window.windowId) == .fullscreen else { return false }
+    gridApplyRecoveredWindowHome(window, ownsBackendUI: true, nativeSpaceKind: { _ in .fullscreen })
+    return window.parent is MacosFullscreenWindowsContainer
+}
+
 @MainActor func gridApplyRecoveredWindowHome(
     _ window: Window,
     ownsBackendUI: Bool = gridOwnsBackendUI(),

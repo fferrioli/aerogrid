@@ -58,6 +58,21 @@ final class GridFullscreenExitTest: XCTestCase {
         XCTAssertFalse(target.isVisible)
     }
 
+    func testPlannedExitKeepsAnIntentionallyFloatingWindowFloating() {
+        let home = Workspace.get(byName: "home")
+        let exiting = TestWindow.new(id: 6, parent: home.macOsNativeFullscreenWindowsContainer)
+        exiting.layoutReason = .macos(prevParentKind: .floatingWindowsContainer)
+        let plan = GridFullscreenExit(window: GridMoveIdentity(id: 6, pid: exiting.app.pid, boot: "current"), source: "home",
+                                      destination: "grid-exit-" + String(repeating: "d", count: 32), displayID: "external")
+        let previous = mainMonitorInfo.activeWorkspace
+        defer { _ = mainMonitorInfo.setActiveWorkspace(previous) }
+        XCTAssertTrue(plan.matches(exiting, in: home))
+        XCTAssertTrue(plan.apply(to: exiting, in: home, monitor: mainMonitorInfo))
+        XCTAssertFalse(plan.matches(exiting, in: home))
+        XCTAssertTrue(exiting.parent === mainMonitorInfo.activeWorkspace.floatingWindowsContainer)
+        XCTAssertEqual(exiting.layoutReason, .standard)
+    }
+
     private func checkExit(bundleIdentifier: String, nativeSpace: GridNativeSpaceKind, remains: Bool) async throws {
         let previousConfig = config
         defer { config = previousConfig }

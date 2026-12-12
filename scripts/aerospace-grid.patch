@@ -155,10 +155,10 @@ index c611f75..42e61af 100644
              case .layout:
 diff --git a/Sources/AppBundle/command/impl/GridFullscreenExit.swift b/Sources/AppBundle/command/impl/GridFullscreenExit.swift
 new file mode 100644
-index 0000000..da05d4e
+index 0000000..d97b6d9
 --- /dev/null
 +++ b/Sources/AppBundle/command/impl/GridFullscreenExit.swift
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,60 @@
 +import AppKit
 +
 +/// One-shot instructions for a visible fullscreen whose card was explicitly
@@ -184,12 +184,15 @@ index 0000000..da05d4e
 +        return display.spaces.contains { $0.id == display.current && $0.type == 0 }
 +    }
 +
++    @MainActor func matches(_ live: Window, in home: Workspace) -> Bool {
++        live.windowId == window.id && live.app.pid == window.pid && home.name == source &&
++            live.parent === home.macOsNativeFullscreenWindowsContainer
++    }
++
 +    /// Bind directly before the first windowed layout. The original group's
 +    /// normal windows must never split to make room for this window.
 +    @MainActor func apply(to live: Window, in home: Workspace, monitor: MonitorInfo) -> Bool {
-+        guard live.windowId == window.id, live.app.pid == window.pid, home.name == source,
-+              live.parent === home.macOsNativeFullscreenWindowsContainer,
-+              case .macos(let kind) = live.layoutReason else { return false }
++        guard matches(live, in: home), case .macos(let kind) = live.layoutReason else { return false }
 +        let target = Workspace.get(byName: destination)
 +        guard target.isEffectivelyEmpty, !target.isVisible, target.forceAssignedMonitor == nil,
 +              !config.persistentWorkspaces.contains(destination),
@@ -203,6 +206,7 @@ index 0000000..da05d4e
 +        }
 +        if wasFocused { _ = live.focusWindow() }
 +        gridRestoreAfterNativeExit(home)
++        resetClosedWindowsCache()
 +        return true
 +    }
 +}
@@ -217,10 +221,10 @@ index 0000000..da05d4e
 +}
 diff --git a/Sources/AppBundle/command/impl/GridLayoutCommand.swift b/Sources/AppBundle/command/impl/GridLayoutCommand.swift
 new file mode 100644
-index 0000000..e78e2b6
+index 0000000..21d6397
 --- /dev/null
 +++ b/Sources/AppBundle/command/impl/GridLayoutCommand.swift
-@@ -0,0 +1,741 @@
+@@ -0,0 +1,758 @@
 +// AeroGrid's versioned, narrowly scoped layout snapshot extension.
 +import AppKit
 +import Common
@@ -415,6 +419,23 @@ index 0000000..e78e2b6
 +    gridPendingHomePruning.removeValue(forKey: id)
 +    gridMinimumWidthTracker.forget(windowID: id)
 +    gridFullscreenUnknownTracker.clear(windowID: id)
++}
++
++/// During AX rediscovery the global closed-window cache would briefly
++/// restore a fullscreen as a float and replay every monitor's old layout.
++/// Install its exact retained home before that cache, or a cancellable
++/// refresh, gets a chance to discard the original parent kind.
++@MainActor func gridReattachNativeWindow(
++    _ window: Window,
++    ownsBackendUI: Bool = gridOwnsBackendUI(),
++    nativeSpaceKind: @MainActor (UInt32) -> GridNativeSpaceKind = { gridNativeSpaceKind(windowID: $0) },
++) -> Bool {
++    guard ownsBackendUI, let home = gridPendingWindowHomes[window.windowId],
++          home.pid == window.app.pid, home.boot == gridBootIdentity(),
++          window.parent is TilingContainer || window.parent is FloatingWindowsContainer,
++          nativeSpaceKind(window.windowId) == .fullscreen else { return false }
++    gridApplyRecoveredWindowHome(window, ownsBackendUI: true, nativeSpaceKind: { _ in .fullscreen })
++    return window.parent is MacosFullscreenWindowsContainer
 +}
 +
 +@MainActor func gridApplyRecoveredWindowHome(
@@ -1361,10 +1382,10 @@ index 0000000..a0a984e
 +    }
 +}
 diff --git a/Sources/AppBundle/command/impl/MacosNativeFullscreenCommand.swift b/Sources/AppBundle/command/impl/MacosNativeFullscreenCommand.swift
-index e4e6cbe..1666900 100644
+index e4e6cbe..ff1ed5d 100644
 --- a/Sources/AppBundle/command/impl/MacosNativeFullscreenCommand.swift
 +++ b/Sources/AppBundle/command/impl/MacosNativeFullscreenCommand.swift
-@@ -34,6 +34,8 @@ struct MacosNativeFullscreenCommand: Command {
+@@ -34,8 +34,15 @@ struct MacosNativeFullscreenCommand: Command {
              return .fail(io.err(windowIsntPartOfTree(window)))
          }
          if newState { // Enter fullscreen
@@ -1372,7 +1393,14 @@ index e4e6cbe..1666900 100644
 +            if let parent = window.parent { window.layoutReason = .macos(prevParentKind: parent.kind) }
              window.bind(to: workspace.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1, index: INDEX_BIND_LAST)
          } else { // Exit fullscreen
++            // AXFullScreen changes asynchronously. Let normalisation commit
++            // the planned exit on a verified desktop, just like a green-button exit.
++            if gridOwnsBackendUI(), gridFullscreenExits[window.windowId]?.matches(window, in: workspace) == true {
++                return .succ
++            }
              switch window.layoutReason {
+                 case .macos(let prevParentKind):
+                     do {
 diff --git a/Sources/AppBundle/command/impl/MoveWorkspaceToMonitorCommand.swift b/Sources/AppBundle/command/impl/MoveWorkspaceToMonitorCommand.swift
 index 7df5b14..2dffaf2 100644
 --- a/Sources/AppBundle/command/impl/MoveWorkspaceToMonitorCommand.swift
@@ -1762,7 +1790,7 @@ index 94abdf7..d945fe3 100644
                      try job.checkCancellation()
                      return $0.value.ax.containingWindowId() != nil
 diff --git a/Sources/AppBundle/tree/MacWindow.swift b/Sources/AppBundle/tree/MacWindow.swift
-index 94143ef..a99d708 100644
+index 94143ef..cc58ced 100644
 --- a/Sources/AppBundle/tree/MacWindow.swift
 +++ b/Sources/AppBundle/tree/MacWindow.swift
 @@ -1,9 +1,18 @@
@@ -1784,6 +1812,15 @@ index 94143ef..a99d708 100644
  
      @MainActor
      private init(_ id: UInt32, _ actor: MacApp, lastFloatingSize: CGSize?, parent: NonLeafTreeNodeObject, adaptiveWeight: CGFloat, index: Int) {
+@@ -33,7 +42,7 @@ final class MacWindow: Window {
+         if let existing = allWindowsMap[windowId] { return existing }
+         let window = MacWindow(windowId, macApp, lastFloatingSize: rect?.size, parent: data.parent, adaptiveWeight: data.adaptiveWeight, index: data.index)
+         allWindowsMap[windowId] = window
+-
++        if gridReattachNativeWindow(window) { return window }
+         try await debugWindowsIfRecording(window, .cancellable)
+         if try await !restoreClosedWindowsCacheIfNeeded(newlyDetectedWindow: window) {
+             await runOnWindowDetected(ifConventional: window)
 @@ -77,15 +86,22 @@ final class MacWindow: Window {
      //                        If you are unsure, it's better to pass `false`
      @MainActor
@@ -2263,10 +2300,10 @@ index 0000000..ac1db6e
 +}
 diff --git a/Sources/AppBundleTests/GridFullscreenExitTest.swift b/Sources/AppBundleTests/GridFullscreenExitTest.swift
 new file mode 100644
-index 0000000..87c2787
+index 0000000..65afc30
 --- /dev/null
 +++ b/Sources/AppBundleTests/GridFullscreenExitTest.swift
-@@ -0,0 +1,231 @@
+@@ -0,0 +1,246 @@
 +@testable import AppBundle
 +import XCTest
 +
@@ -2325,6 +2362,21 @@ index 0000000..87c2787
 +        XCTAssertFalse(plan(pid: exiting.app.pid).apply(to: exiting, in: home, monitor: mainMonitorInfo))
 +        XCTAssertTrue(exiting.parent === home.macOsNativeFullscreenWindowsContainer)
 +        XCTAssertFalse(target.isVisible)
++    }
++
++    func testPlannedExitKeepsAnIntentionallyFloatingWindowFloating() {
++        let home = Workspace.get(byName: "home")
++        let exiting = TestWindow.new(id: 6, parent: home.macOsNativeFullscreenWindowsContainer)
++        exiting.layoutReason = .macos(prevParentKind: .floatingWindowsContainer)
++        let plan = GridFullscreenExit(window: GridMoveIdentity(id: 6, pid: exiting.app.pid, boot: "current"), source: "home",
++                                      destination: "grid-exit-" + String(repeating: "d", count: 32), displayID: "external")
++        let previous = mainMonitorInfo.activeWorkspace
++        defer { _ = mainMonitorInfo.setActiveWorkspace(previous) }
++        XCTAssertTrue(plan.matches(exiting, in: home))
++        XCTAssertTrue(plan.apply(to: exiting, in: home, monitor: mainMonitorInfo))
++        XCTAssertFalse(plan.matches(exiting, in: home))
++        XCTAssertTrue(exiting.parent === mainMonitorInfo.activeWorkspace.floatingWindowsContainer)
++        XCTAssertEqual(exiting.layoutReason, .standard)
 +    }
 +
 +    private func checkExit(bundleIdentifier: String, nativeSpace: GridNativeSpaceKind, remains: Bool) async throws {
@@ -2563,10 +2615,10 @@ index 0000000..68df680
 +}
 diff --git a/Sources/AppBundleTests/command/GridLayoutCommandTest.swift b/Sources/AppBundleTests/command/GridLayoutCommandTest.swift
 new file mode 100644
-index 0000000..e33e656
+index 0000000..1284a12
 --- /dev/null
 +++ b/Sources/AppBundleTests/command/GridLayoutCommandTest.swift
-@@ -0,0 +1,981 @@
+@@ -0,0 +1,1001 @@
 +@testable import AppBundle
 +import Common
 +import CoreGraphics
@@ -3380,6 +3432,26 @@ index 0000000..e33e656
 +
 +    func testRecoveredStandardTiledHomeRetainsNativeFullscreen() async throws {
 +        try await checkStandardHomeRecovery(floating: false, nativeSpace: .fullscreen)
++    }
++
++    func testRediscoveryPreservesTheTiledHomeBeforeClosedWindowCacheReplay() async throws {
++        let current = Workspace.get(byName: "grid-rediscovery")
++        let known = TestWindow.new(id: 1, parent: current.rootTilingContainer)
++        _ = known.focusWindow()
++        let saved = await execute(["grid-layout", "snapshot"])
++        let boot = try JSONDecoder().decode(GridLayoutSnapshot.self, from: Data(saved.stdout.joined().utf8)).boot
++        let home = GridWindowHome(id: 99, pid: known.app.pid, boot: boot, workspace: "grid-origin", floating: false)
++        defer { gridForgetRecoveredWindowHome(home.id) }
++        let data = String(decoding: try JSONEncoder().encode([home]), as: UTF8.self)
++        let result = await execute(["grid-layout", "--data", data, "recover-homes"])
++        XCTAssertTrue(result.stderr.isEmpty)
++        let returning = TestWindow.new(id: home.id, parent: current.floatingWindowsContainer)
++        XCTAssertFalse(gridReattachNativeWindow(returning, ownsBackendUI: false, nativeSpaceKind: { _ in .fullscreen }))
++        XCTAssertFalse(gridReattachNativeWindow(returning, ownsBackendUI: true, nativeSpaceKind: { _ in .unknown }))
++        XCTAssertTrue(gridReattachNativeWindow(returning, ownsBackendUI: true, nativeSpaceKind: { _ in .fullscreen }))
++        XCTAssertTrue(returning.parent === Workspace.get(byName: home.workspace).macOsNativeFullscreenWindowsContainer)
++        XCTAssertEqual(returning.layoutReason, .macos(prevParentKind: .tilingContainer))
++        XCTAssertTrue(focus.windowOrNil === known)
 +    }
 +
 +    func testRecoveredStandardFloatingHomeRetainsNativeFullscreen() async throws {

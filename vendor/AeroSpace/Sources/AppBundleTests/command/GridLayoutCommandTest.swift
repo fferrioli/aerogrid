@@ -813,6 +813,26 @@ private final class GridStatusTestWindow: Window {
         try await checkStandardHomeRecovery(floating: false, nativeSpace: .fullscreen)
     }
 
+    func testRediscoveryPreservesTheTiledHomeBeforeClosedWindowCacheReplay() async throws {
+        let current = Workspace.get(byName: "grid-rediscovery")
+        let known = TestWindow.new(id: 1, parent: current.rootTilingContainer)
+        _ = known.focusWindow()
+        let saved = await execute(["grid-layout", "snapshot"])
+        let boot = try JSONDecoder().decode(GridLayoutSnapshot.self, from: Data(saved.stdout.joined().utf8)).boot
+        let home = GridWindowHome(id: 99, pid: known.app.pid, boot: boot, workspace: "grid-origin", floating: false)
+        defer { gridForgetRecoveredWindowHome(home.id) }
+        let data = String(decoding: try JSONEncoder().encode([home]), as: UTF8.self)
+        let result = await execute(["grid-layout", "--data", data, "recover-homes"])
+        XCTAssertTrue(result.stderr.isEmpty)
+        let returning = TestWindow.new(id: home.id, parent: current.floatingWindowsContainer)
+        XCTAssertFalse(gridReattachNativeWindow(returning, ownsBackendUI: false, nativeSpaceKind: { _ in .fullscreen }))
+        XCTAssertFalse(gridReattachNativeWindow(returning, ownsBackendUI: true, nativeSpaceKind: { _ in .unknown }))
+        XCTAssertTrue(gridReattachNativeWindow(returning, ownsBackendUI: true, nativeSpaceKind: { _ in .fullscreen }))
+        XCTAssertTrue(returning.parent === Workspace.get(byName: home.workspace).macOsNativeFullscreenWindowsContainer)
+        XCTAssertEqual(returning.layoutReason, .macos(prevParentKind: .tilingContainer))
+        XCTAssertTrue(focus.windowOrNil === known)
+    }
+
     func testRecoveredStandardFloatingHomeRetainsNativeFullscreen() async throws {
         try await checkStandardHomeRecovery(floating: true, nativeSpace: .fullscreen)
     }

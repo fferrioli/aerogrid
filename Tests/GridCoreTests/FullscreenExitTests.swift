@@ -91,6 +91,45 @@ extension DynamicEngineTests {
         XCTAssertTrue(engine.eligibleSpaces(on: ultra).contains(link.spaceID))
     }
 
+    func testDockTransitionDoesNotCancelTheRouteOrForgetTheExitDisplay() throws {
+        let link = try visitingFullscreen()
+        let plan = try XCTUnwrap(backend.exitPlans.last?.first)
+        let sent = backend.exitPlans.count
+        backend.screen.windows?[0].nativeMonitor = nil
+        backend.screen.windows?[0].nativeSpace = "unknown"
+        backend.screen.nativeVisible = [:]
+        try engine.refresh()
+        XCTAssertEqual(backend.exitPlans.count, sent)
+        try endVisitingFullscreen(workspace: plan.destination)
+        // By the time the controller samples again the user has navigated away.
+        backend.screen.visible[ultra.monitor] = config.grids[1].cells[0].workspace
+        try engine.refresh()
+        XCTAssertTrue(backend.activations.isEmpty)
+        XCTAssertTrue(backend.windowMoves.isEmpty)
+        XCTAssertTrue(engine.eligibleSpaces(on: ultra).contains(link.spaceID))
+        XCTAssertFalse(engine.eligibleSpaces(on: laptop).contains(link.spaceID))
+    }
+
+    func testUncertainExitCannotSurviveANewDesktopOrBackendSession() throws {
+        let link = try visitingFullscreen()
+        let prior = backend.screen
+        var absent = prior
+        absent.windows?.removeFirst()
+        absent.nativeVisible = [:]
+        func plans(_ desktop: Desktop) -> [FullscreenExit] {
+            FullscreenExit.plans(map: engine.map, desktop: desktop, previous: [link.identity: prior])
+        }
+        XCTAssertEqual(plans(absent).count, 1)
+        var restarted = absent
+        restarted.backendSession = "new"
+        XCTAssertTrue(plans(restarted).isEmpty)
+        var changed = absent
+        changed.visible[ultra.monitor] = "unrelated"
+        XCTAssertTrue(plans(changed).isEmpty)
+        absent.windowHomes?.removeAll { $0.id == link.identity.id }
+        XCTAssertTrue(plans(absent).isEmpty)
+    }
+
     func testExitHintsAreClearedWhenHiddenAndNeverUseOccupiedWorkspaces() throws {
         let link = try visitingFullscreen()
         let plan = try XCTUnwrap(backend.exitPlans.last?.first)

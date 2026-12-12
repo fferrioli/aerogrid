@@ -148,7 +148,7 @@ public final class DynamicEngine {
         try map.validate()
         try store?.save(state, name: "state.json")
         guard let router = backend as? FullscreenExitRouting, map.pending == nil, let observed else { return }
-        let exits = FullscreenExit.plans(map: map, desktop: observed)
+        let exits = FullscreenExit.plans(map: map, desktop: observed, previous: fullscreenDesktops)
         guard plannedExits != exits || exitPlanSession != observed.backendSession else { return }
         do {
             try router.planFullscreenExits(exits)
@@ -216,8 +216,10 @@ public final class DynamicEngine {
         observed = desktop
         // A picker/gesture activation may be the last observation before
         // fullscreen ends. Keep the actual host, including its stable ID.
-        for link in map.fullscreens where desktop.windows?.contains(where: { $0.identity == link.identity && $0.nativeFullscreen }) == true {
-            fullscreenDesktops[link.identity] = desktop
+        for link in map.fullscreens {
+            guard let window = desktop.windows?.first(where: { $0.identity == link.identity }),
+                  window.nativeFullscreen, window.nativeMonitor != nil else { continue }
+            fullscreenDesktops[window.identity] = desktop
         }
         if map.version >= 3 {
             for index in map.spaces.indices where map.spaces[index].isDormant {

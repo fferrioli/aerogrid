@@ -23,12 +23,15 @@ struct GridFullscreenExit: Codable {
         return display.spaces.contains { $0.id == display.current && $0.type == 0 }
     }
 
+    @MainActor func matches(_ live: Window, in home: Workspace) -> Bool {
+        live.windowId == window.id && live.app.pid == window.pid && home.name == source &&
+            live.parent === home.macOsNativeFullscreenWindowsContainer
+    }
+
     /// Bind directly before the first windowed layout. The original group's
     /// normal windows must never split to make room for this window.
     @MainActor func apply(to live: Window, in home: Workspace, monitor: MonitorInfo) -> Bool {
-        guard live.windowId == window.id, live.app.pid == window.pid, home.name == source,
-              live.parent === home.macOsNativeFullscreenWindowsContainer,
-              case .macos(let kind) = live.layoutReason else { return false }
+        guard matches(live, in: home), case .macos(let kind) = live.layoutReason else { return false }
         let target = Workspace.get(byName: destination)
         guard target.isEffectivelyEmpty, !target.isVisible, target.forceAssignedMonitor == nil,
               !config.persistentWorkspaces.contains(destination),
@@ -42,6 +45,7 @@ struct GridFullscreenExit: Codable {
         }
         if wasFocused { _ = live.focusWindow() }
         gridRestoreAfterNativeExit(home)
+        resetClosedWindowsCache()
         return true
     }
 }
