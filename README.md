@@ -121,6 +121,10 @@ For optional window images, click the eye in **Tus espacios → Activar vistas p
 
 Snapshots load when opening the map or holding a navigation gesture. They stay in memory while the panel is open. No audio is captured. Use **Actualizar vistas previas** in the eye menu to refresh them. Search shows a larger snapshot of the selected result.
 
+Right-click a window in the map or in search to choose **En mosaico**, **Flotante** or **Flotante por encima**. The same choices appear under the active app in the menu bar icon’s right-click menu. For overlapping windows use the card’s **Modo de ventana** submenu. A floating window leaves the split and can be moved or resized normally. Rejoining tries to restore its previous slot when the remaining panes are unchanged. Use ⌘Z in the map to undo a mode change.
+
+**Flotante por encima** uses Screen Recording permission independently of map thumbnails. When another active app covers the pinned window, AeroGrid shows a live, silent view in the same position and leaves keyboard focus in the active app. Click the view to activate the original window, then interact with it. Right-click the view to unpin. Protected content may be unavailable. The view stays on its own workspace, hides during navigation and does not override windows of the same app. Regular **Flotante** works without screen capture.
+
 Press ⌘F in the organizer to search all displays by app, window title or space name. Use ↑ and ↓ to select a result, Return to open it, or Escape to return to the map. Right-click a normal space header and choose **Renombrar…** to give it a permanent name and keep its place when empty. **Usar nombre automático** switches the title back to the apps inside.
 
 Click **+** to reserve a space, or drop a window on **+** to make a temporary one. Moving the last window out also removes its temporary card when the inventory confirms it is safe. Use **Conservar cuando quede vacío** in the card menu to keep it. Existing cards keep their previous behavior. Closing an app alone never triggers this removal.

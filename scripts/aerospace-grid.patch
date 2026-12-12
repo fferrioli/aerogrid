@@ -155,10 +155,10 @@ index c611f75..42e61af 100644
              case .layout:
 diff --git a/Sources/AppBundle/command/impl/GridLayoutCommand.swift b/Sources/AppBundle/command/impl/GridLayoutCommand.swift
 new file mode 100644
-index 0000000..29beae9
+index 0000000..f6b82da
 --- /dev/null
 +++ b/Sources/AppBundle/command/impl/GridLayoutCommand.swift
-@@ -0,0 +1,723 @@
+@@ -0,0 +1,733 @@
 +// AeroGrid's versioned, narrowly scoped layout snapshot extension.
 +import AppKit
 +import Common
@@ -212,6 +212,7 @@ index 0000000..29beae9
 +    var id: UInt32
 +    var pid: Int32
 +    var x: Double; var y: Double; var width: Double; var height: Double
++    var pinned: Bool?
 +}
 +struct GridLayoutSnapshot: Codable {
 +    var version = 1
@@ -697,6 +698,9 @@ index 0000000..29beae9
 +                    "appName": window.app.name ?? "Application", "bundleID": window.app.rawAppBundleId ?? "",
 +                    "nativeFullscreen": native,
 +                    "nativeSpace": gridClassifyNativeSpace(windowSpaces: spaceIDs, displays: nativeDisplaySnapshot).rawValue]
++                if window.isFloating && window.gridPinned {
++                    value["pinned"] = true
++                }
 +                if ownsBackendUI && gridWindowHasWorkspaceRule(window) { value["ruled"] = true }
 +                if native, let monitor = gridNativeMonitor(windowSpaces: spaceIDs, displays: nativeDisplaySnapshot)?.monitorId_oneBased { value["nativeMonitor"] = monitor }
 +                inventory.append(value)
@@ -793,7 +797,7 @@ index 0000000..29beae9
 +        var floats: [GridFloat] = []
 +        for w in ws.floatingWindows {
 +            if let r = try await w.getGridSnapshotRect(.nonCancellable) {
-+                floats.append(GridFloat(id: w.windowId, pid: w.app.pid, x: (r.minX - rect.minX) / max(rect.width, 1), y: (r.minY - rect.minY) / max(rect.height, 1), width: r.width / max(rect.width, 1), height: r.height / max(rect.height, 1)))
++                floats.append(GridFloat(id: w.windowId, pid: w.app.pid, x: (r.minX - rect.minX) / max(rect.width, 1), y: (r.minY - rect.minY) / max(rect.height, 1), width: r.width / max(rect.width, 1), height: r.height / max(rect.height, 1), pinned: w.gridPinned ? true : nil))
 +            }
 +        }
 +        if ws.macOsNativeFullscreenWindowsContainer.children.isEmpty {
@@ -837,6 +841,7 @@ index 0000000..29beae9
 +            if let id = n.id {
 +                guard let w = allowed[id], w.app.pid == n.pid else { return }
 +                w.bind(to: parent, adaptiveWeight: n.weight, index: INDEX_BIND_LAST)
++                w.gridPinned = false
 +                w.isFullscreen = n.fullscreen ?? false; used.insert(id)
 +            } else {
 +                let c = TilingContainer(parent: parent, adaptiveWeight: n.weight, n.orientation == "v" ? .v : .h, Layout(rawValue: n.layout ?? "tiles") ?? .tiles, index: INDEX_BIND_LAST)
@@ -848,9 +853,14 @@ index 0000000..29beae9
 +        let r = ws.workspaceMonitor.visibleRect
 +        for f in saved.floating {
 +            guard let w = allowed[f.id], w.app.pid == f.pid, !used.contains(f.id) else { continue }
++            w.gridPinned = f.pinned == true
++            w.isFullscreen = false
 +            w.bindAsFloatingWindow(to: ws); used.insert(f.id)
 +            let width = max(100, min(r.width, f.width * r.width)), height = max(100, min(r.height, f.height * r.height))
-+            w.setAxFrame(CGPoint(x: r.minX + max(0, min(r.width - width, f.x * r.width)), y: r.minY + max(0, min(r.height - height, f.y * r.height))), CGSize(width: width, height: height))
++            let point = CGPoint(x: r.minX + max(0, min(r.width - width, f.x * r.width)), y: r.minY + max(0, min(r.height - height, f.y * r.height)))
++            let size = CGSize(width: width, height: height)
++            if let mac = w as? MacWindow { mac.gridSetFloatingFrame(point, size: size, in: ws) }
++            else { w.setAxFrame(point, size) }
 +        }
 +        // New windows retain floating/tiling membership; missing windows simply vanish.
 +        for w in normal where !used.contains(w.windowId) {
@@ -1643,10 +1653,10 @@ index 94abdf7..d945fe3 100644
                      try job.checkCancellation()
                      return $0.value.ax.containingWindowId() != nil
 diff --git a/Sources/AppBundle/tree/MacWindow.swift b/Sources/AppBundle/tree/MacWindow.swift
-index 94143ef..0878c90 100644
+index 94143ef..a99d708 100644
 --- a/Sources/AppBundle/tree/MacWindow.swift
 +++ b/Sources/AppBundle/tree/MacWindow.swift
-@@ -1,6 +1,14 @@
+@@ -1,9 +1,18 @@
  import AppKit
  import Common
  
@@ -1661,7 +1671,11 @@ index 94143ef..0878c90 100644
  final class MacWindow: Window {
      let macApp: MacApp
      private var prevUnhiddenProportionalPositionInsideWorkspaceRect: CGPoint?
-@@ -77,15 +85,22 @@ final class MacWindow: Window {
++    private var gridPendingFloatingSize: CGSize?
+ 
+     @MainActor
+     private init(_ id: UInt32, _ actor: MacApp, lastFloatingSize: CGSize?, parent: NonLeafTreeNodeObject, adaptiveWeight: CGFloat, index: Int) {
+@@ -77,15 +86,22 @@ final class MacWindow: Window {
      //                        If you are unsure, it's better to pass `false`
      @MainActor
      func garbageCollect(skipClosedWindowsCache: Bool) {
@@ -1685,7 +1699,7 @@ index 94143ef..0878c90 100644
          {
              switch parent.cases {
                  case .tilingContainer, .floatingWindowsContainer, .macosHiddenAppsWindowsContainer, .macosFullscreenWindowsContainer:
-@@ -103,6 +118,10 @@ final class MacWindow: Window {
+@@ -103,6 +119,10 @@ final class MacWindow: Window {
                      break
              }
          }
@@ -1696,7 +1710,7 @@ index 94143ef..0878c90 100644
      }
  
      override func getTitle(_ cm: CancellationMode) async throws -> String { try await macApp.getAxTitle(windowId, cm) ?? "" }
-@@ -164,17 +183,9 @@ final class MacWindow: Window {
+@@ -164,21 +184,14 @@ final class MacWindow: Window {
              // Just a small optimization to avoid unnecessary AX calls for non floating windows
              // Tiling windows should be unhidden with layoutRecursive anyway
              case .floatingWindow:
@@ -1713,14 +1727,32 @@ index 94143ef..0878c90 100644
 -                setAxFrame(CGPoint(x: newX, y: newY), nil)
 +                let frame = gridUnhiddenFloatingRect(position: prevUnhiddenProportionalPositionInsideWorkspaceRect,
 +                    size: lastFloatingSize ?? .zero, workspace: nodeWorkspace.workspaceMonitor.rect)
-+                setAxFrame(frame.topLeftCorner, nil)
++                setAxFrame(frame.topLeftCorner, gridPendingFloatingSize)
              case .macosNativeFullscreenWindow, .macosNativeHiddenAppWindow, .macosNativeMinimizedWindow,
                   .macosPopupWindow, .tiling, .rootTilingContainer, .shimContainerRelation: break
          }
-@@ -197,6 +208,14 @@ final class MacWindow: Window {
+ 
++        gridPendingFloatingSize = nil
+         self.prevUnhiddenProportionalPositionInsideWorkspaceRect = nil
+     }
+ 
+@@ -197,6 +210,27 @@ final class MacWindow: Window {
      override func getAxRect(_ cm: CancellationMode) async throws -> Rect? {
          try await macApp.getAxRect(windowId, cm)
      }
++
++    /// A parked window must remain in its corner until the workspace is shown.
++    @MainActor func gridSetFloatingFrame(_ point: CGPoint, size: CGSize, in workspace: Workspace) {
++        lastFloatingSize = size
++        if isHiddenInCorner {
++            gridPendingFloatingSize = size
++            let rect = workspace.workspaceMonitor.rect
++            prevUnhiddenProportionalPositionInsideWorkspaceRect = CGPoint(
++                x: (point.x - rect.minX) / max(1, rect.width), y: (point.y - rect.minY) / max(1, rect.height))
++            return
++        }
++        setAxFrame(point, size)
++    }
 +
 +    @MainActor override func getGridSnapshotRect(_ cm: CancellationMode) async throws -> Rect? {
 +        if isFloating, let position = prevUnhiddenProportionalPositionInsideWorkspaceRect,
@@ -1732,7 +1764,7 @@ index 94143ef..0878c90 100644
  }
  
  extension Window {
-@@ -247,17 +266,16 @@ func runOnWindowDetected(ifConventional window: Window) async {
+@@ -247,17 +281,16 @@ func runOnWindowDetected(ifConventional window: Window) async {
               .macosFullscreenWindowsContainer, .macosHiddenAppsWindowsContainer:
              let layout = global_layoutForNextDetectedWindow
              global_layoutForNextDetectedWindow = nil
@@ -1769,10 +1801,18 @@ index eefb771..df4bdaf 100644
      @MainActor
      init(parent: NonLeafTreeNodeObject, adaptiveWeight: CGFloat, _ orientation: Orientation, _ layout: Layout, index: Int) {
 diff --git a/Sources/AppBundle/tree/Window.swift b/Sources/AppBundle/tree/Window.swift
-index 8078bc0..9dfd20d 100644
+index 8078bc0..f571360 100644
 --- a/Sources/AppBundle/tree/Window.swift
 +++ b/Sources/AppBundle/tree/Window.swift
-@@ -37,6 +37,7 @@ open class Window: TreeNode, Hashable {
+@@ -5,6 +5,7 @@ open class Window: TreeNode, Hashable {
+     let windowId: UInt32
+     let app: any AbstractApp
+     var lastFloatingSize: CGSize?
++    var gridPinned = false
+     var isFullscreen: Bool = false
+     var noOuterGapsInFullscreen: Bool = false
+     var layoutReason: LayoutReason = .standard
+@@ -37,6 +38,7 @@ open class Window: TreeNode, Hashable {
      var isHiddenInCorner: Bool { die("Not implemented") }
      @MainActor func nativeFocus() { die("Not implemented") }
      func getAxRect(_ cm: CancellationMode) async throws -> Rect? { die("Not implemented") }
@@ -2364,10 +2404,10 @@ index 0000000..68df680
 +}
 diff --git a/Sources/AppBundleTests/command/GridLayoutCommandTest.swift b/Sources/AppBundleTests/command/GridLayoutCommandTest.swift
 new file mode 100644
-index 0000000..28090ef
+index 0000000..a5b3cf9
 --- /dev/null
 +++ b/Sources/AppBundleTests/command/GridLayoutCommandTest.swift
-@@ -0,0 +1,934 @@
+@@ -0,0 +1,955 @@
 +@testable import AppBundle
 +import Common
 +import CoreGraphics
@@ -2394,6 +2434,27 @@ index 0000000..28090ef
 +        _ = await parseCommand(args).cmdOrDie.run(.defaultEnv, io)
 +        return io
 +    }
++    func testPinnedFloatRoundTripAndReturnToTiling() async throws {
++        let ws = focus.workspace
++        let w = TestWindow.new(id: 42, parent: ws.rootTilingContainer)
++        let original = await execute(["grid-layout", "snapshot"])
++        let json = original.stdout.joined()
++        var snapshot = try JSONDecoder().decode(GridLayoutSnapshot.self, from: Data(json.utf8))
++        snapshot.tree.children = []
++        snapshot.floating = [GridFloat(id: 42, pid: w.app.pid, x: 0.1, y: 0.2, width: 0.4, height: 0.5, pinned: true)]
++        let pin = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self)
++        let result = await execute(["grid-layout", "--data", pin, "restore"])
++        XCTAssertTrue(result.stderr.isEmpty)
++        XCTAssertTrue(w.gridPinned && w.isFloating)
++        let current = await execute(["grid-layout", "snapshot"])
++        let saved = try JSONDecoder().decode(GridLayoutSnapshot.self, from: Data(current.stdout.joined().utf8))
++        XCTAssertEqual(saved.floating.first?.pinned, true)
++        let restored = await execute(["grid-layout", "--data", json, "restore"])
++        XCTAssertTrue(restored.stderr.isEmpty)
++        XCTAssertFalse(w.isFloating)
++        XCTAssertFalse(w.gridPinned)
++    }
++
 +    func testManagementStatusRemainsReadOnlyWhileDisabled() async throws {
 +        let previous = TrayMenuModel.shared.isEnabled
 +        defer { TrayMenuModel.shared.isEnabled = previous }

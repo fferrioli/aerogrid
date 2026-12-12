@@ -153,6 +153,9 @@ struct OrganizerSearchView: View {
                     if !result.detail.isEmpty { Text(result.detail).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
                 }
                 Spacer()
+                if let window = result.window, window.floating {
+                    Image(systemName: window.mode.symbol).foregroundStyle(.secondary).help(window.mode.title)
+                }
                 if result.window?.nativeFullscreen == true { Image(systemName: "arrow.up.left.and.arrow.down.right") }
                 if (model.desktop?.displays.count ?? 0) > 1 {
                     Text(result.display.builtin ? "MacBook" : result.display.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -162,5 +165,8 @@ struct OrganizerSearchView: View {
             .padding(.horizontal, 10).frame(height: 48).contentShape(Rectangle())
             .background(selected ? Color.accentColor.opacity(0.16) : .clear, in: MapPresentation.tile)
         }.buttonStyle(.plain).accessibilityValue(selected ? "Seleccionado" : "")
+            .contextMenu {
+                if let window = result.window { WindowModeChoices(model: model, window: window) }
+            }
     }
 }

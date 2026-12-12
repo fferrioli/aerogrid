@@ -13,6 +13,7 @@ public struct WindowInfo: Codable, Equatable, Identifiable {
     public var boot: String
     public var workspace: String
     public var floating: Bool
+    public var pinned: Bool?
     public var title: String
     public var appName: String
     public var bundleID: String
@@ -64,6 +65,7 @@ public struct FloatingLayout: Codable, Equatable {
     public var y: Double
     public var width: Double
     public var height: Double
+    public var pinned: Bool?
 }
 public struct LayoutSnapshot: Codable, Equatable {
     public var version: Int = 1

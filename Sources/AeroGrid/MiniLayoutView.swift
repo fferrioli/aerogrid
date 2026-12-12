@@ -17,14 +17,17 @@ struct MiniLayoutView: View {
                 if let tree = snapshot.tree.retaining(owners, boot: snapshot.boot) {
                     node(tree, size: geometry.size, depth: 0)
                 } else {
-                    Text(windows.isEmpty ? "Arrastrá una app acá" : "Flotantes")
+                    Text(windows.isEmpty ? "Arrastrá una app acá" : "")
                         .font(.caption2).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                ForEach(Array(snapshot.floating.enumerated()), id: \.offset) { _, frame in
-                    if let window = windows.first(where: { $0.id == frame.id && $0.pid == frame.pid }) {
-                        windowTile(window, size: CGSize(width: max(28,geometry.size.width * frame.width), height: max(24,geometry.size.height * frame.height)))
-                            .overlay(MapPresentation.tile.stroke(.secondary, style: StrokeStyle(lineWidth: 1, dash: [3])))
-                            .offset(x: geometry.size.width * min(0.8,max(0,frame.x)), y: geometry.size.height * min(0.8,max(0,frame.y)))
+                ForEach(snapshot.floating, id: \.id) { frame in
+                    if let window = windows.first(where: { $0.id == frame.id && $0.pid == frame.pid && $0.boot == snapshot.boot }) {
+                        let rect = Self.floatingRect(frame, in: geometry.size, single: windows.count == 1)
+                        windowTile(window, size: rect.size)
+                            .background(.regularMaterial, in: MapPresentation.tile)
+                            .overlay(MapPresentation.tile.strokeBorder(window.mode == .pinned ? Color.accentColor : .secondary.opacity(0.6)))
+                            .shadow(color: .black.opacity(0.24), radius: 3, y: 1)
+                            .offset(x: rect.minX, y: rect.minY)
                     }
                 }
                 if let preview {
@@ -35,6 +38,13 @@ struct MiniLayoutView: View {
                 }
             }.clipped()
         }
+    }
+    static func floatingRect(_ item: FloatingLayout, in size: CGSize, single: Bool) -> CGRect {
+        if single { return CGRect(origin: .zero, size: size) }
+        let width = min(size.width, max(48, size.width * item.width))
+        let height = min(size.height, max(38, size.height * item.height))
+        return CGRect(x: min(size.width - width, max(0, size.width * item.x)),
+                      y: min(size.height - height, max(0, size.height * item.y)), width: width, height: height)
     }
     private var incomingWindows: [WindowInfo] {
         guard let incoming = model?.draggedWindow else { return [] }
@@ -70,18 +80,28 @@ struct MiniLayoutView: View {
     @ViewBuilder private func windowTile(_ window: WindowInfo, size: CGSize) -> some View {
         let image = ApplicationIcon.image(window)
         let single = spaceID != nil && windows.count == 1 && model?.spaces.first(where: { $0.id == spaceID })?.automaticName != false
-        let side = max(0, min(single ? 58 : 40, size.width - 6, size.height - (single ? 6 : 20)))
+        let showsName = !single && size.width > 62 && size.height > 53
+        let side = max(0, min(single ? 58 : 40, size.width - 6, size.height - (showsName ? 20 : 6)))
         let tile = WindowThumbnail(window: window, size: size) {
             VStack(spacing:3) {
                 Image(nsImage:image).resizable().scaledToFit().frame(width:side,height:side)
-                if !single && size.width > 62 && size.height > 53 { Text(window.appName).font(.caption).lineLimit(1) }
+                if showsName { Text(window.appName).font(.caption).lineLimit(1) }
             }
         }.frame(width:max(0,size.width),height:max(0,size.height))
             .background(LinearGradient(colors: [Color.primary.opacity(0.075), Color.primary.opacity(0.035)], startPoint: .top, endPoint: .bottom), in: MapPresentation.tile)
             .clipShape(MapPresentation.tile)
+            .overlay(alignment: .topTrailing) {
+                if window.floating {
+                    Image(systemName: window.mode.symbol)
+                        .font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
+                        .frame(width: 18, height: 18)
+                        .background(window.mode == .pinned ? Color.accentColor : Color.black.opacity(0.7), in: Circle())
+                        .padding(3).allowsHitTesting(false)
+                }
+            }
             .contentShape(Rectangle()).help("\(window.appName) · \(window.title)")
             .onTapGesture { onOpen?(window) }
-            .accessibilityLabel("\(window.appName), \(window.title)")
+            .accessibilityLabel("\(window.appName), \(window.title), \(window.mode.title)")
         if let model {
             tile.overlay {
                 WindowDragSource(model:model,window:window,spaceID:spaceID,open:{ onOpen?(window) })

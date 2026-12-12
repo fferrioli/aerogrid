@@ -1474,6 +1474,14 @@ public final class DynamicEngine {
         guard let id = windowOverride ?? observed?.focusedWindow, let window = windows.first(where: { $0.id == id }) else { throw GridError.stale }
         try moveWindow(window.identity, to: cellID)
     }
+    public func activatePinnedWindow(_ window: WindowInfo) throws {
+        let desktop = try readDesktop()
+        guard let live = desktop.windows?.first(where: { $0.identity == window.identity }),
+              live.workspace == window.workspace, live.mode == .pinned, live.canChangeMode,
+              let monitor = desktop.visible.first(where: { $0.value == live.workspace })?.key,
+              desktop.nativeVisible?[monitor] == nil else { throw GridError.stale }
+        try focusAndObserve(live.identity)
+    }
     public func focusWindow(_ identity: WindowIdentity) throws {
         let desktop = try readDesktop()
         guard desktop.windows?.contains(where: { $0.identity == identity }) == true else { throw GridError.stale }
@@ -2048,6 +2056,35 @@ public final class DynamicEngine {
         markEdited(source.id); markEdited(target.id)
         recordUserPlaced([window.identity])
         return source.id
+    }
+    public func setWindowMode(_ mode: WindowMode, for expected: WindowInfo, requireFocus: Bool = false) throws {
+        guard expected.mode != mode else { return }
+        func validWindow() throws -> WindowInfo {
+            guard let window = windows.first(where: { $0.identity == expected.identity }),
+                  window.workspace == expected.workspace, window.canChangeMode, window.mode == expected.mode,
+                  !requireFocus || observed?.focusedWindow == window.id else {
+                throw GridError.invalid("La ventana cambió. Volvé a elegirla en el mapa.")
+            }
+            return window
+        }
+        try organize(mode.title, validate: { _ = try validWindow() }) {
+            let live = try validWindow()
+            guard let space = map.spaces.first(where: { $0.workspace == live.workspace && $0.nativeWindow == nil }),
+                  let desktop = observed,
+                  let display = desktop.displays.first(where: { $0.monitor == live.monitor || desktop.visible[$0.monitor] == live.workspace })
+                      ?? desktop.displays.first(where: { $0.id == space.preferredDisplay }) ?? desktop.displays.first else { throw GridError.stale }
+            var layout = try snapshot(space).changingMode(of: live, to: mode, in: space, display: display, history: map.undo)
+            if mode == .floating, desktop.visible[display.monitor] == live.workspace, desktop.nativeVisible?[display.monitor] == nil {
+                layout.focus = live.id
+            }
+            try backend.restore(workspace: live.workspace, snapshot: layout.json())
+            guard let changed = try readDesktop().windows?.first(where: { $0.identity == live.identity }),
+                  changed.canChangeMode, changed.workspace == live.workspace, changed.mode == mode else {
+                throw GridError.unavailable("No se pudo aplicar el cambio a esta ventana.")
+            }
+            markEdited(space.id)
+            recordUserPlaced([live.identity])
+        }
     }
     public func placeWindow(_ identity: WindowIdentity, in destinationID: String, group: Set<UInt32>, placement: WindowPlacement, expectedTarget: LayoutNode? = nil, expectedSourceWorkspace: String? = nil) throws {
         try organize("Distribuir ventana", moving: identity) {

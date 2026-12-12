@@ -52,13 +52,7 @@ extension OrganizationUndo {
 
     private static func matches(_ lhs: LayoutSnapshot?, _ rhs: LayoutSnapshot?, live: Set<WindowIdentity>) -> Bool {
         func tree(_ layout: LayoutSnapshot?) -> LayoutNode? {
-            guard let layout, var root = layout.tree.retaining(live, boot: layout.boot) else { return nil }
-            // The backend replaces the provisional weight of a lone pane with
-            // the display extent on first activation. No split can change here.
-            if root.children?.count == 1, root.children?.first?.id != nil {
-                root.children?[0].weight = 1
-            }
-            return root
+            layout.flatMap { $0.tree.retaining(live, boot: $0.boot)?.comparableRoot }
         }
         func floats(_ layout: LayoutSnapshot?) -> [FloatingLayout] {
             guard let layout else { return [] }
@@ -77,7 +71,7 @@ func floatingGeometryMatches(_ first: [FloatingLayout], _ second: [FloatingLayou
     let orderedFirst = first.sorted { ($0.id, $0.pid) < ($1.id, $1.pid) }
     let orderedSecond = second.sorted { ($0.id, $0.pid) < ($1.id, $1.pid) }
     return zip(orderedFirst, orderedSecond).allSatisfy { a, b in
-        a.id == b.id && a.pid == b.pid && abs(a.x - b.x) < 0.000001 && abs(a.y - b.y) < 0.000001
+        a.id == b.id && a.pid == b.pid && (a.pinned == true) == (b.pinned == true) && abs(a.x - b.x) < 0.000001 && abs(a.y - b.y) < 0.000001
             && abs(a.width - b.width) < 0.000001 && abs(a.height - b.height) < 0.000001
     }
 }

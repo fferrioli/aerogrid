@@ -71,5 +71,33 @@ enum OrganizerVerification {
         try engine.refresh()
         guard engine.currentSpace(on: display)?.id == origin, engine.map.spaces.count == 1,
               Set(try backend.windows(workspace: origin)) == ids else { throw GridError.invalid("Undo left a visible orphan") }
+
+        let original = try LayoutSnapshot(json: backend.snapshot(workspace: origin))
+        func change(_ mode: WindowMode) throws {
+            guard let live = try backend.desktop().windows?.first(where: { $0.identity == window.identity }) else { throw GridError.stale }
+            try engine.setWindowMode(mode, for: live)
+            let current = try LayoutSnapshot(json: backend.snapshot(workspace: origin))
+            let frame = current.floating.first { $0.id == window.id && $0.pid == window.pid }
+            guard (frame != nil) == (mode != .tiled), (frame?.pinned == true) == (mode == .pinned),
+                  current.tree.ids.contains(window.id) == (mode == .tiled),
+                  Set(current.tree.ids + current.floating.map(\.id)) == ids else {
+                throw GridError.invalid("Inconsistent floating window membership")
+            }
+        }
+        try change(.floating)
+        try change(.pinned)
+        try change(.tiled)
+        guard try LayoutSnapshot(json: backend.snapshot(workspace: origin)).tree.ids == original.tree.ids else {
+            throw GridError.invalid("Returning to tiles changed the original order")
+        }
+        try engine.undo()
+        guard try backend.desktop().windows?.first(where: { $0.identity == window.identity })?.mode == .pinned else {
+            throw GridError.invalid("Undo lost the pin")
+        }
+        try engine.undo()
+        try engine.undo()
+        guard try LayoutSnapshot(json: backend.snapshot(workspace: origin)).tree.ids == original.tree.ids else {
+            throw GridError.invalid("Undo did not recover the tiles")
+        }
     }
 }

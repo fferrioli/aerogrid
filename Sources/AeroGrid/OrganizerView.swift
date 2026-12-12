@@ -262,6 +262,20 @@ struct OverviewView: View {
             if space.createdForWindow == true {
                 Button { model.keepSpace(space.id) } label: { Label("Conservar cuando quede vacío", systemImage: "pin") }
             }
+            let members = model.windows(in: space).filter(\.canChangeMode)
+            if space.nativeWindow == nil, !members.isEmpty {
+                Menu {
+                    if members.count == 1, let window = members.first {
+                        WindowModeChoices(model: model, window: window)
+                    } else {
+                        ForEach(members) { window in
+                            Menu { WindowModeChoices(model: model, window: window) } label: {
+                                Label(window.menuName, systemImage: window.mode.symbol)
+                            }
+                        }
+                    }
+                } label: { Label("Modo de ventana", systemImage: "macwindow") }
+            }
             if space.nativeWindow == nil { Button { detail = space } label: { Label("Editar distribución…", systemImage: "rectangle.split.2x1") } }
             if space.nativeWindow == nil && (model.desktop?.displays.count ?? 0) > 1 {
                 Menu("Asignar a pantalla") {
