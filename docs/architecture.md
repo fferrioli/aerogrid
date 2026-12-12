@@ -29,6 +29,8 @@ The organizer, search, keyboard and gesture preview share a `DisplayBoards` proj
 
 The organizer builds the display switcher from connected screens. Its row has reserved space even when a board shrinks to one card. Selecting a screen clears keyboard selection and scopes the board, arrow keys and thumbnail request together. Choosing all displays keeps the drag destinations side by side. Toolbar hints use tracking areas active even when the organizer panel does not activate the app.
 
+After backend restart or a display change the engine adopts new window owners immediately. It waits until display restoration finishes to adopt unknown empty workspaces, so transient startup defaults do not leave dormant cards.
+
 Opening the organizer samples the inventory before drawing. A stable desktop needs one read. Changes to membership, visibility or topology run reconciliation. `BoardCanvas` reduces uninterrupted empty lanes to creation rails while keeping saved coordinates and multi-cell footprints. Both the visible cards and their mouse targets use this geometry. The layout positions also serve as scroll targets for the active card and keyboard selection.
 
 Native fullscreen remembers the original layout without freezing its membership: snapshots reconcile closed/moved windows and newly opened groups against the live backend tree. Fullscreen exit preserves new nested groups as well as the original slots. The organizer also checks layout coverage against the live inventory, exposing any missing windows while snapshots settle; this display fallback never writes inferred geometry back to the backend.

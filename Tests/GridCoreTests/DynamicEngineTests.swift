@@ -372,6 +372,31 @@ final class DynamicEngineTests: XCTestCase {
         try engine.navigate(.right, scope: .active, displayID: laptop.id)
         XCTAssertEqual(backend.screen.visible[1], child.workspace)
     }
+    func testRestartDoesNotAdoptTransientEmptyBackendWorkspace() throws {
+        let original = engine.map.spaces
+        backend.screen.backendSession = "fresh"
+        backend.screen.visible[2] = "startup-default"
+        try engine.refresh()
+        XCTAssertEqual(backend.screen.visible[2], external.workspace)
+        XCTAssertEqual(engine.map.spaces.map(\.workspace), original.map(\.workspace))
+        XCTAssertEqual(engine.map.spaces.map(\.rect), original.map(\.rect))
+    }
+
+    func testRestartStillAdoptsNewWindowAndSurvivingVisibleEmptyWorkspace() throws {
+        backend.screen.backendSession = "fresh"
+        // No remembered card or occupied fallback exists for the built-in display.
+        var state = engine.state
+        state.dynamicMap?.connectedCursors[laptop.id] = nil
+        state.lastDesktop?.windowHomes?.removeAll { $0.id == 3 }
+        let remaining = (backend.screen.windows ?? []).filter { $0.id != 3 }
+        backend.setWindows(remaining + [WindowInfo(id: 71, workspace: "new-window")])
+        backend.screen.visible = [1: "surviving-empty", 2: external.workspace]
+        engine = try DynamicEngine(configuration: config, state: state, backend: backend)
+        try engine.refresh()
+        XCTAssertTrue(engine.map.spaces.contains { $0.workspace == "new-window" && !$0.isDormant })
+        XCTAssertTrue(engine.map.spaces.contains { $0.workspace == "surviving-empty" && !$0.isDormant })
+    }
+
     func testBackendRestartRecoversDerivedMembershipAndArrangement() throws {
         try unplug()
         let child = try XCTUnwrap(engine.map.spaces.first { $0.sourceID == external.id })

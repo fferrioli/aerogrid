@@ -687,7 +687,12 @@ public final class DynamicEngine {
                 if let target = currentSpace(on: display) { editMap { $0.connectedCursors[display.id] = target.id; $0.cursors[display.id] = target.id } }
             }
         }
-        if let before, before.topology != desktop.topology || restarted { try restoreDisplayPositions(before: before) }
+        if let before, before.topology != desktop.topology || restarted {
+            try restoreDisplayPositions(before: before)
+            // A new backend can briefly show an empty default workspace before
+            // restoring the user's display cursors. Adopt only surviving ones.
+            adoptUnmappedWorkspaces(includingEmpty: true)
+        }
         editMap { $0.initialized = true }
         try captureVisibleLayouts()
         reconcilingTopology = false
@@ -920,12 +925,14 @@ public final class DynamicEngine {
         result.dormant = false
         return result
     }
-    private func adoptUnmappedWorkspaces() {
+    private func adoptUnmappedWorkspaces(includingEmpty: Bool) {
         guard let desktop = observed else { return }
         // Known fullscreen windows keep their mapped home even if the inventory reports another workspace.
         let linked = Set(map.fullscreens.map(\.identity))
         let discoverable = windows.filter { fullscreenPlace(for: $0.identity) == nil && (!$0.nativeFullscreen || !linked.contains($0.identity)) }
-        for workspace in Set(discoverable.map(\.workspace)).union(desktop.visible.values).sorted() where !map.spaces.contains(where: { $0.workspace == workspace }) {
+        var candidates = Set(discoverable.map(\.workspace))
+        if includingEmpty { candidates.formUnion(desktop.visible.values) }
+        for workspace in candidates.sorted() where !map.spaces.contains(where: { $0.workspace == workspace }) {
             guard workspace.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil else { continue }
             let window = discoverable.first { $0.workspace == workspace }
             let display = desktop.displays.first { $0.monitor == (window?.nativeMonitor ?? window?.monitor) }
@@ -1087,7 +1094,7 @@ public final class DynamicEngine {
         defer { fullscreenRelaunches.removeAll() }
         if restoreRelaunchPlaces() { sync(try readDesktop()) }
         if returnRememberedFullscreens(failedReturns: &failedReturns) { sync(try readDesktop()) }
-        adoptUnmappedWorkspaces()
+        adoptUnmappedWorkspaces(includingEmpty: previous == nil || !reconcilingTopology)
         for window in windows where window.nativeFullscreen && !map.fullscreens.contains(where: { $0.identity == window.identity }) {
             guard !failedReturns.contains(window.identity) else { continue }
             let remembered = fullscreenPlace(for: window.identity)

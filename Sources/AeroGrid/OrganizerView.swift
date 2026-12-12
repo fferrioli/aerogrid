@@ -39,7 +39,7 @@ struct OverviewView: View {
             Text("Tus espacios").font(.headline).lineLimit(1).fixedSize()
             Spacer(minLength: 0)
             PreviewControls(preferences: model.previewPreferences, session: previews) { previewRevision += 1 }
-            Button { model.beginSearch() } label: { Label("Buscar", systemImage: "magnifyingglass").frame(width: 24, height: 26) }
+            Button { model.beginSearch() } label: { Label("Buscar", systemImage: "magnifyingglass").frame(width: 24, height: 26).contentShape(Rectangle()) }
                 .keyboardShortcut("f", modifiers: .command).disabled(choosing)
                 .toolbarTip("Buscar ventanas y espacios  ⌘F")
             Menu {
