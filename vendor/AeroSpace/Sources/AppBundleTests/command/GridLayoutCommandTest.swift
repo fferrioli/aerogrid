@@ -1,6 +1,7 @@
 @testable import AppBundle
 import Common
 import CoreGraphics
+import PrivateApi
 import XCTest
 
 private final class GridStatusTestApp: AbstractApp {
@@ -18,6 +19,15 @@ private final class GridStatusTestWindow: Window {
 }
 
 @MainActor final class GridLayoutCommandTest: XCTestCase {
+    func testDockSwipeTargetsBothPhasesAtTheRequestedDisplayWithoutPosting() throws {
+        for point in [CGPoint(x: 2560, y: 720), CGPoint(x: -860, y: 1993)] {
+            for ended in [false, true] {
+                let event = try XCTUnwrap(AeroGridCreateSpaceSwipe(point, 1, ended))
+                XCTAssertEqual(event.location, point)
+                XCTAssertEqual(event.getIntegerValueField(try XCTUnwrap(CGEventField(rawValue: 132))), ended ? 4 : 1)
+            }
+        }
+    }
     override func setUp() async throws { setUpWorkspacesForTests() }
     private func execute(_ args: [String]) async -> CmdIoImpl {
         let io = CmdIoImpl(stdin: .emptyStdin)
@@ -803,6 +813,26 @@ private final class GridStatusTestWindow: Window {
         try await checkStandardHomeRecovery(floating: false, nativeSpace: .fullscreen)
     }
 
+    func testRediscoveryPreservesTheTiledHomeBeforeClosedWindowCacheReplay() async throws {
+        let current = Workspace.get(byName: "grid-rediscovery")
+        let known = TestWindow.new(id: 1, parent: current.rootTilingContainer)
+        _ = known.focusWindow()
+        let saved = await execute(["grid-layout", "snapshot"])
+        let boot = try JSONDecoder().decode(GridLayoutSnapshot.self, from: Data(saved.stdout.joined().utf8)).boot
+        let home = GridWindowHome(id: 99, pid: known.app.pid, boot: boot, workspace: "grid-origin", floating: false)
+        defer { gridForgetRecoveredWindowHome(home.id) }
+        let data = String(decoding: try JSONEncoder().encode([home]), as: UTF8.self)
+        let result = await execute(["grid-layout", "--data", data, "recover-homes"])
+        XCTAssertTrue(result.stderr.isEmpty)
+        let returning = TestWindow.new(id: home.id, parent: current.floatingWindowsContainer)
+        XCTAssertFalse(gridReattachNativeWindow(returning, ownsBackendUI: false, nativeSpaceKind: { _ in .fullscreen }))
+        XCTAssertFalse(gridReattachNativeWindow(returning, ownsBackendUI: true, nativeSpaceKind: { _ in .unknown }))
+        XCTAssertTrue(gridReattachNativeWindow(returning, ownsBackendUI: true, nativeSpaceKind: { _ in .fullscreen }))
+        XCTAssertTrue(returning.parent === Workspace.get(byName: home.workspace).macOsNativeFullscreenWindowsContainer)
+        XCTAssertEqual(returning.layoutReason, .macos(prevParentKind: .tilingContainer))
+        XCTAssertTrue(focus.windowOrNil === known)
+    }
+
     func testRecoveredStandardFloatingHomeRetainsNativeFullscreen() async throws {
         try await checkStandardHomeRecovery(floating: true, nativeSpace: .fullscreen)
     }
@@ -960,6 +990,18 @@ private final class GridStatusTestWindow: Window {
         let inventory = try await statusInventory(ownsBackendUI: false)
         XCTAssertEqual(inventory.count, 1)
         XCTAssertNil(inventory[0]["ruled"])
+    }
+
+    func testDeferredActivationCannotRaiseAnotherWindowOfTheSameApp() {
+        let workspace = Workspace.get(byName: "native-focus")
+        let first = TestWindow.new(id: 12, parent: workspace.macOsNativeFullscreenWindowsContainer)
+        let second = TestWindow.new(id: 13, parent: workspace.macOsNativeFullscreenWindowsContainer)
+        let home = GridWindowHome(id: 12, pid: first.app.pid, boot: "current", workspace: workspace.name, floating: false)
+        let target = GridDeferredNativeWindow(home: home, monitor: 1, appName: "Fixture", bundleID: "fixture")
+        XCTAssertTrue(target.owns(first, in: workspace))
+        XCTAssertFalse(target.owns(second, in: workspace))
+        first.bind(to: workspace.rootTilingContainer, adaptiveWeight: 1, index: INDEX_BIND_LAST)
+        XCTAssertFalse(target.owns(first, in: workspace))
     }
 
     func testDeferredInventoryIncludesFullscreenNativeSpace() {

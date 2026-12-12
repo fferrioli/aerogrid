@@ -16,3 +16,9 @@
         app.lastNativeFocusedWindowId = nativeFocused?.windowId
     }
 }
+
+/// AX may re-register the very same fullscreen window while macOS still
+/// considers it focused. Its previous tree node no longer owns that focus.
+@MainActor func gridForgetNativeFocus(_ id: UInt32) {
+    if lastKnownNativeFocusedWindowId == id { lastKnownNativeFocusedWindowId = nil }
+}

@@ -42,7 +42,7 @@ final class MacWindow: Window {
         if let existing = allWindowsMap[windowId] { return existing }
         let window = MacWindow(windowId, macApp, lastFloatingSize: rect?.size, parent: data.parent, adaptiveWeight: data.adaptiveWeight, index: data.index)
         allWindowsMap[windowId] = window
-
+        if gridReattachNativeWindow(window) { return window }
         try await debugWindowsIfRecording(window, .cancellable)
         if try await !restoreClosedWindowsCacheIfNeeded(newlyDetectedWindow: window) {
             await runOnWindowDetected(ifConventional: window)
@@ -100,6 +100,13 @@ final class MacWindow: Window {
         let parent = unbindFromParent().parent
         let deadWindowWorkspace = parent.nodeWorkspace
         let focus = focus
+        if gridOwnsBackendUI(), parent is MacosFullscreenWindowsContainer,
+           let home = deadWindowWorkspace, !home.isVisible, focus.workspace === home {
+            // A detached native focus must not reveal a hidden sibling on AX loss.
+            let monitor = gridNativeMonitor(windowID: windowId) ?? home.workspaceMonitor
+            _ = setFocus(to: monitor.activeWorkspace.toLiveFocus())
+            return
+        }
         if let deadWindowWorkspace, deadWindowWorkspace == focus.workspace ||
             !gridOwnsBackendUI() && deadWindowWorkspace == prevFocusedWorkspace && prevFocusedWorkspaceDate.distance(to: .now) < 1
         {
@@ -141,6 +148,9 @@ final class MacWindow: Window {
     // todo it's part of the window layout and should be moved to layoutRecursive.swift
     @MainActor
     func hideInCorner(_ corner: OptimalHideCorner) async throws {
+        // macOS hides native Spaces itself. Parking them can leak a corner
+        // frame into the exit animation when their logical home is hidden.
+        if parent is MacosFullscreenWindowsContainer && gridOwnsBackendUI() { return }
         guard let nodeMonitor else { return }
         // Don't accidentally override prevUnhiddenEmulationPosition in case of subsequent `hideInCorner` calls
         if !isHiddenInCorner {

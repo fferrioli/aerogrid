@@ -90,6 +90,7 @@ struct GridPendingHomePruning {
 }
 
 @MainActor func gridRetainFullscreenHome(_ window: MacWindow) {
+    gridForgetNativeFocus(window.windowId)
     guard !gridDebugForgets(window.windowId), let workspace = window.nodeWorkspace else { return }
     var floating = window.isFloating
     if case .macos(let previous) = window.layoutReason { floating = previous == .floatingWindowsContainer }
@@ -126,6 +127,10 @@ struct GridDeferredNativeWindow {
     }
     func matches(workspace: String, monitor: Int) -> Bool {
         home.workspace == workspace && self.monitor == monitor
+    }
+    @MainActor func owns(_ window: Window, in workspace: Workspace) -> Bool {
+        window.windowId == home.id && window.app.pid == home.pid && home.workspace == workspace.name &&
+            window.parent === workspace.macOsNativeFullscreenWindowsContainer
     }
 }
 @MainActor private var gridPendingHomePruning: [UInt32: GridPendingHomePruning] = [:]
@@ -192,6 +197,23 @@ struct GridMinimumWidthTracker {
     gridPendingHomePruning.removeValue(forKey: id)
     gridMinimumWidthTracker.forget(windowID: id)
     gridFullscreenUnknownTracker.clear(windowID: id)
+}
+
+/// During AX rediscovery the global closed-window cache would briefly
+/// restore a fullscreen as a float and replay every monitor's old layout.
+/// Install its exact retained home before that cache, or a cancellable
+/// refresh, gets a chance to discard the original parent kind.
+@MainActor func gridReattachNativeWindow(
+    _ window: Window,
+    ownsBackendUI: Bool = gridOwnsBackendUI(),
+    nativeSpaceKind: @MainActor (UInt32) -> GridNativeSpaceKind = { gridNativeSpaceKind(windowID: $0) },
+) -> Bool {
+    guard ownsBackendUI, let home = gridPendingWindowHomes[window.windowId],
+          home.pid == window.app.pid, home.boot == gridBootIdentity(),
+          window.parent is TilingContainer || window.parent is FloatingWindowsContainer,
+          nativeSpaceKind(window.windowId) == .fullscreen else { return false }
+    gridApplyRecoveredWindowHome(window, ownsBackendUI: true, nativeSpaceKind: { _ in .fullscreen })
+    return window.parent is MacosFullscreenWindowsContainer
 }
 
 @MainActor func gridApplyRecoveredWindowHome(
@@ -266,7 +288,7 @@ private func gridLegacyBootTime() -> String? {
 }
 struct GridLayoutCommand: Command {
     let args: GridLayoutCmdArgs
-    var shouldResetClosedWindowsCache: Bool { !["status", "snapshot", "debug-blind"].contains(args.operation.val) }
+    var shouldResetClosedWindowsCache: Bool { !["status", "snapshot", "debug-blind", "plan-fullscreen-exits"].contains(args.operation.val) }
     func run(_ env: CmdEnv, _ io: CmdIo) async -> BinaryExitCode {
         await run(env, io, ownsBackendUI: gridOwnsBackendUI())
     }
@@ -299,6 +321,14 @@ struct GridLayoutCommand: Command {
             if args.operation.val == "native-focus" {
                 guard let id = args.data.flatMap(UInt64.init) else { return .fail(io.err("Expected native Space ID")) }
                 try await gridNativeFocusSpace(id)
+                return .succ
+            }
+            if args.operation.val == "plan-fullscreen-exits" {
+                guard ownsBackendUI, let data = args.data,
+                      let plans = GridFullscreenExit.validated(
+                        try JSONDecoder().decode([GridFullscreenExit].self, from: Data(data.utf8)), boot: gridBootIdentity()
+                      ) else { return .fail(io.err("Invalid fullscreen exit plan")) }
+                gridFullscreenExits = plans
                 return .succ
             }
             if args.operation.val == "recover-homes" {
@@ -376,12 +406,19 @@ struct GridLayoutCommand: Command {
                         gridPendingWorkspaces.insert(ws.name)
                         defer { gridPendingWorkspaces.remove(ws.name) }
                         try await gridActivateUndiscoveredNativeWindow(id, monitor: monitor)
-                        if let app = NSRunningApplication(processIdentifier: deferred.home.pid),
-                           let macApp = try await MacApp.getOrRegister(app) {
-                            _ = try await macApp.getFocusedWindow(.nonCancellable)
-                            try await normalizeLayoutReason()
+                        guard let app = NSRunningApplication(processIdentifier: deferred.home.pid), !app.isTerminated else {
+                            return .fail(io.err("Fullscreen window owner exited"))
                         }
-                        guard gridNativeWindowIsVisible(id) else { return .fail(io.err("Fullscreen destination did not become visible")) }
+                        let macApp = try await MacApp.getOrRegister(app)
+                        let selected = try await macApp?.gridDiscoverWindow(id)
+                        guard gridNativeWindowIsVisible(id),
+                              gridNativeMonitor(windowID: id)?.monitorId_oneBased == request.monitor else {
+                            return .fail(io.err("Fullscreen destination did not become visible"))
+                        }
+                        if let selected, deferred.owns(selected, in: ws) {
+                            _ = selected.focusWindow()
+                            selected.nativeFocus()
+                        }
                     }
                     return .succ
                 }
@@ -726,7 +763,7 @@ struct GridActivationTarget: Codable {
     var monitor: Int
     var window: UInt32?
 }
-struct GridMoveIdentity: Codable {
+struct GridMoveIdentity: Codable, Equatable {
     var id: UInt32
     var pid: Int32
     var boot: String

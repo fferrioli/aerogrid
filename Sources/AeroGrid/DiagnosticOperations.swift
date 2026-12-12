@@ -33,7 +33,7 @@ struct BackendDiagnosticCommand {
             switch operation {
             case "status", "management-status", "snapshot", "constraints", "check", "check-target", "native-status":
                 name = operation; readOnly = true
-            case "activate", "activate-target", "move-window", "move-fullscreen-window", "recover-homes", "restore", "wide", "compact", "vertical", "native-focus":
+            case "activate", "activate-target", "move-window", "move-fullscreen-window", "recover-homes", "plan-fullscreen-exits", "restore", "wide", "compact", "vertical", "native-focus":
                 name = operation; readOnly = false
             default: name = "other"; readOnly = true
             }

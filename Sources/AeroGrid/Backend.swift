@@ -1,7 +1,7 @@
 import Foundation
 import GridCore
 
-final class AeroSpaceBackend: Backend, WindowManagerControl {
+final class AeroSpaceBackend: Backend, WindowManagerControl, FullscreenExitRouting {
     var path: String
     var diagnosticHistory: DiagnosticHistory?
     var diagnosticOperation: UUID?
@@ -121,6 +121,10 @@ final class AeroSpaceBackend: Backend, WindowManagerControl {
     func recoverWindowHomes(_ homes: [WindowHome]) throws {
         let data = try JSONEncoder().encode(homes)
         try run(["grid-layout", "--data", String(decoding: data, as: UTF8.self), "recover-homes"])
+    }
+    func planFullscreenExits(_ exits: [FullscreenExit]) throws {
+        let data = try JSONEncoder().encode(exits)
+        try run(["grid-layout", "--data", String(decoding: data, as: UTF8.self), "plan-fullscreen-exits"])
     }
     func move(window: UInt32, workspace: String) throws { try run(["move-node-to-workspace", "--window-id", String(window), workspace]) }
     func moveVerified(window: WindowIdentity, workspace: String) throws {

@@ -15,6 +15,12 @@ Remembered native-fullscreen layout trees reconcile their window membership with
 
 After backend restart, pending fullscreen homes are exposed only when the current boot, WindowServer owner PID, live app, and native display agree. They can be activated by their exact native Space before Accessibility enumerates the window; normal AX discovery then takes over. This avoids requiring a Dock activation to recover a background fullscreen app.
 
+The Dock fallback positions the pointer on the intended display before creating each swipe, gives both phases the same display coordinates, and rechecks the catalog before posting. It restores the original pointer position if the user has not moved it. A returning fullscreen with a verified retained home is rebound before the generic closed-window cache can replay old monitor assignments or turn it into a floating window.
+
+On explicit activation the backend asks the owner for that exact AX window and raises it once its native Space is visible. Collection invalidates the cached native focus ID so a second registration can take focus again. A fullscreen window can keep logical focus without activating its hidden siblings on another display. Native Spaces handle their own visibility during this interval. If a window has already joined the normal desktop on the expected display while Dock still reports a fullscreen Space, exit handling rechecks at 30 ms intervals for up to 360 ms.
+
+The owned backend accepts an in-memory `grid-layout --data … plan-fullscreen-exits` list of up to 32 unique destinations. When a user separates a fullscreen card from its siblings, the next confirmed exit can bind directly to that card's empty workspace on the physical display. Both command and AX exits await normal Space evidence. The backend checks boot, PID, window, source container, display membership and destination availability. Uncertain or stale plans fall back to ordinary exit handling. Standalone AeroSpace rejects the operation.
+
 The helper's existing socket/UI dependencies were not copied into the controller. AeroGrid uses a dependency-free Swift package for its own menu app, core model, and tests; the AeroSpace fork retains its pinned package dependencies.
 
 The fork uses the distinct `local.AeroGrid.Backend` bundle identity and socket namespace. It requests normal macOS Accessibility approval at startup and does not reset TCC permission entries.

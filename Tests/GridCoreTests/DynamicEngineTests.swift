@@ -1,7 +1,7 @@
 import XCTest
 @testable import GridCore
 
-final class MapBackend: Backend {
+final class MapBackend: Backend, FullscreenExitRouting {
     var screen: Desktop
     var trees: [String: LayoutSnapshot] = [:]
     var failWindow: UInt32?
@@ -11,6 +11,8 @@ final class MapBackend: Backend {
     var activations: [(String, UInt32?)] = []
     var calls: [String] = []
     var windowMoves: [UInt32] = []
+    var exitPlans: [[FullscreenExit]] = []
+    func planFullscreenExits(_ exits: [FullscreenExit]) throws { exitPlans.append(exits) }
     var failValidation: String?
     var failSnapshot: String?
     var failNextRestore: String?

@@ -55,6 +55,8 @@ public final class DynamicEngine {
     private var fullscreenReturnFailures: Set<WindowIdentity> = []
     private var fullscreenUnplaced: Set<WindowIdentity> = []
     private var fullscreenDesktops: [WindowIdentity: Desktop] = [:]
+    private var plannedExits: [FullscreenExit]?
+    private var exitPlanSession: String?
     private var foldIdentityCollisions: Set<String> = []
     private var events: [EngineDiagnosticEvent] = []
     public func consumeEvents() -> [String] { consumeDiagnosticEvents().map(\.legacyDescription) }
@@ -142,7 +144,21 @@ public final class DynamicEngine {
         state.dynamicMap = next
         return result
     }
-    public func persist() throws { try map.validate(); try store?.save(state, name: "state.json") }
+    public func persist() throws {
+        try map.validate()
+        try store?.save(state, name: "state.json")
+        guard let router = backend as? FullscreenExitRouting, map.pending == nil, let observed else { return }
+        let exits = FullscreenExit.plans(map: map, desktop: observed, previous: fullscreenDesktops)
+        guard plannedExits != exits || exitPlanSession != observed.backendSession else { return }
+        do {
+            try router.planFullscreenExits(exits)
+            plannedExits = exits
+            exitPlanSession = observed.backendSession
+        } catch {
+            // The normal confirmed-exit path remains available if the optional hint fails.
+            recoveryNotice = "No se pudo preparar la salida de pantalla completa. Se comprobará la ventana al salir."
+        }
+    }
     public func importVisibleLayouts() throws {
         let desktop = try readDesktop()
         let visible = Set(desktop.visible.values)
@@ -198,6 +214,13 @@ public final class DynamicEngine {
     private func sync(_ desktop: Desktop) {
         let previous = observed
         observed = desktop
+        // A picker/gesture activation may be the last observation before
+        // fullscreen ends. Keep the actual host, including its stable ID.
+        for link in map.fullscreens {
+            guard let window = desktop.windows?.first(where: { $0.identity == link.identity }),
+                  window.nativeFullscreen, window.nativeMonitor != nil else { continue }
+            fullscreenDesktops[window.identity] = desktop
+        }
         if map.version >= 3 {
             for index in map.spaces.indices where map.spaces[index].isDormant {
                 let space = map.spaces[index]
@@ -665,7 +688,7 @@ public final class DynamicEngine {
             relaunchPlaces.removeAll()
             multiwindowRelaunchOwners.removeAll()
         }
-        try reconcileFullscreen(previous: before)
+        try reconcileFullscreen(previous: before, initial: desktop)
         recoverLegacyFullscreenGeometry()
         if !restoringPlaces, let deadline = placeRestoreDeadline, now() < deadline {
             _ = try applyPlaces(automatic: true)
@@ -929,9 +952,11 @@ public final class DynamicEngine {
         guard let desktop = observed else { return }
         // Known fullscreen windows keep their mapped home even if the inventory reports another workspace.
         let linked = Set(map.fullscreens.map(\.identity))
+        let reservedExits = Set(map.fullscreens.filter { $0.manuallyEdited && $0.spaceID != $0.homeID }.map(FullscreenExit.workspace))
         let discoverable = windows.filter { fullscreenPlace(for: $0.identity) == nil && (!$0.nativeFullscreen || !linked.contains($0.identity)) }
         var candidates = Set(discoverable.map(\.workspace))
         if includingEmpty { candidates.formUnion(desktop.visible.values) }
+        candidates.subtract(reservedExits)
         for workspace in candidates.sorted() where !map.spaces.contains(where: { $0.workspace == workspace }) {
             guard workspace.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil else { continue }
             let window = discoverable.first { $0.workspace == workspace }
@@ -997,7 +1022,7 @@ public final class DynamicEngine {
         }
         return returned
     }
-    private func reconcileFullscreen(previous: Desktop?) throws {
+    private func reconcileFullscreen(previous: Desktop?, initial: Desktop) throws {
         let rememberedIdentities = Set((map.fullscreenPlaces ?? []).compactMap { place -> WindowIdentity? in
             guard let identity = place.space.nativeWindow, fullscreenPlace(for: identity) != nil else { return nil }
             return identity
@@ -1012,7 +1037,6 @@ public final class DynamicEngine {
             let deferred = observed?.windowHomes?.contains { $0.id == link.identity.id && $0.pid == link.identity.pid && $0.boot == link.identity.boot } == true
             if deferred && !windows.contains(where: { $0.id == link.identity.id }) { fullscreenSamples[link.identity, default: (0, 0)].absent = 0; continue }
             if let window = windows.first(where: { $0.identity == link.identity }), window.nativeFullscreen {
-                fullscreenDesktops[link.identity] = observed
                 fullscreenSamples[link.identity] = (0, 0)
                 if link.spaceID == link.homeID, windows.contains(where: { $0.workspace == space.workspace && $0.identity != window.identity && !$0.nativeFullscreen }) {
                     let exclusive = try exclusiveSpace(home: space, window: window)
@@ -1030,7 +1054,14 @@ public final class DynamicEngine {
                 fullscreenSamples[link.identity] = samples
                 let unknown = window.nativeSpace != nil && window.nativeSpace != "normal"
                 let confirmations = unknown ? Self.unknownExitConfirmations : Self.exitConfirmations
-                if samples.windowed < confirmations {
+                // A successful backend handoff has independent ownership and
+                // normal-Space evidence in the two reads of this refresh.
+                let handedOff = link.manuallyEdited && link.spaceID != link.homeID && window.nativeSpace == "normal"
+                    && window.workspace == FullscreenExit.workspace(for: link)
+                    && initial.windows?.contains(where: {
+                        $0.identity == link.identity && $0.workspace == window.workspace && !$0.nativeFullscreen && $0.nativeSpace == "normal"
+                    }) == true
+                if samples.windowed < confirmations && !handedOff {
                     let kind = unknown ? "windowed-unknown" : "windowed"
                     emit(.fullscreenDoubt, reason: kind, count: samples.windowed, window: link.identity, space: link.spaceID)
                     continue
@@ -1065,16 +1096,7 @@ public final class DynamicEngine {
             fullscreenDisagreements.remove(link.identity)
             if let window = windows.first(where: { $0.identity == link.identity }) {
                 if link.manuallyEdited, link.spaceID != link.homeID {
-                    let workspace = "grid-space-\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
-                    try backend.moveVerified(window: window.identity, workspace: workspace)
-                    editMap { map in
-                        if let index = map.spaces.firstIndex(where: { $0.id == space.id }) { map.spaces[index].workspace = workspace; map.spaces[index].nativeWindow = nil; map.spaces[index].sourceID = nil; map.spaces[index].userCreated = true }
-                    }
-                    if let previous = fullscreenDesktops[link.identity] ?? previous, let oldDisplay = previous.displays.first(where: { previous.nativeVisible?[$0.monitor] == window.id }),
-                       let display = observed?.displays.first(where: { $0.id == oldDisplay.id }),
-                       let independent = map.spaces.first(where: { $0.id == space.id }) {
-                        try show(independent, on: display)
-                    }
+                    try detachAfterFullscreen(window, link: link, space: space, previous: fullscreenDesktops[link.identity] ?? previous)
                 } else if link.homeEdited != true, let original = link.original, original.boot == window.boot,
                           let home = map.spaces.first(where: { $0.id == link.homeID }) {
                     try backend.restore(workspace: home.workspace, snapshot: original.json())
@@ -1141,6 +1163,44 @@ public final class DynamicEngine {
                  window: identity, space: card?.spaceID ?? place.space.id)
         }
         sync(try readDesktop())
+    }
+    private func detachAfterFullscreen(_ window: WindowInfo, link: FullscreenLink, space: Space, previous: Desktop?) throws {
+        guard let desktop = observed, let index = map.spaces.firstIndex(where: { $0.id == space.id }) else { throw GridError.stale }
+        let reserved = FullscreenExit.workspace(for: link)
+        let handedOff = window.workspace == reserved && !map.spaces.contains(where: { $0.workspace == reserved })
+        let oldHost = previous?.displays.first { previous?.nativeVisible?[$0.monitor] == window.id }
+        let host = desktop.displays.first { handedOff && desktop.visible[$0.monitor] == reserved }
+            ?? desktop.displays.first { $0.id == oldHost?.id }
+        var card = space
+        card.workspace = handedOff ? reserved : "grid-space-\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+        card.nativeWindow = nil
+        card.sourceID = nil
+        card.userCreated = true
+        if let host, desktop.displays.count > 1 {
+            // The native card may have been visiting from a sibling's board.
+            // Keep it on the exit display even after it becomes hidden again.
+            if card.board != role(host) {
+                if let previous, let oldHost {
+                    let boards = DisplayBoards(map: map, configuration: configuration, desktop: previous)
+                    card.rect = boards.spaces(on: oldHost).first { $0.id == card.id }?.rect ?? card.rect
+                }
+                card.boardID = role(host)
+                card.foldedRect = nil
+            }
+            card.preferredRole = role(host)
+            card.preferredDisplay = host.id
+            card = availableCardPosition(card)
+        }
+        if !handedOff { try backend.moveVerified(window: window.identity, workspace: card.workspace) }
+        editMap { $0.spaces[index] = card }
+        if !handedOff, let host, let oldHost, desktop.nativeVisible?[host.monitor] == nil,
+           desktop.visible[host.monitor] == previous?.visible[oldHost.monitor] {
+            do { try show(card, on: host, replayLayout: false) }
+            catch {
+                emit(.fullscreenReturnFailed, reason: "activation", window: window.identity, space: card.id)
+                recoveryNotice = "La ventana salió de pantalla completa. Podés abrir su espacio desde el mapa."
+            }
+        }
     }
     private func foldExternalSpaces() throws {
         let sources = map.spaces.filter { $0.preferredRole != "builtin" && $0.nativeWindow == nil && $0.sourceID == nil && $0.joinedWhileFolded != true }
@@ -1430,15 +1490,25 @@ public final class DynamicEngine {
         }
     }
     private func restoreVisible(_ desktop: Desktop, cursors: [String: String]) throws {
-        let actual = try readDesktop()
+        var actual = try readDesktop()
         for display in actual.displays {
-            if let id = cursors[display.id], let space = map.spaces.first(where: { $0.id == id }) { try show(space, on: display) }
-            else if let old = desktop.displays.first(where: { $0.id == display.id }), let ws = desktop.visible[old.monitor] {
+            guard let old = desktop.displays.first(where: { $0.id == display.id }) else { continue }
+            // A rejected native switch often changes nothing. Replaying both
+            // layouts here would resize unrelated windows and steal focus.
+            if desktop.nativeVisible?[old.monitor] == actual.nativeVisible?[display.monitor],
+               desktop.visible[old.monitor] == actual.visible[display.monitor] { continue }
+            if let id = cursors[display.id], let space = map.spaces.first(where: { $0.id == id }) {
+                try show(space, on: display)
+            } else if let ws = desktop.visible[old.monitor] {
                 try backend.activateTarget(workspace: ws, monitor: display.monitor, window: desktop.nativeVisible?[old.monitor])
             }
+            actual = try readDesktop()
         }
-        if let origin = desktop.displays.first(where: { $0.monitor == desktop.focusedMonitor }), let survivor = actual.displays.first(where: { $0.id == origin.id }) {
-            let window = desktop.focusedWindow.flatMap { id in actual.windows?.contains(where: { $0.id == id }) == true ? id : nil }
+        if let origin = desktop.displays.first(where: { $0.monitor == desktop.focusedMonitor }),
+           let survivor = actual.displays.first(where: { $0.id == origin.id }),
+           survivor.monitor != actual.focusedMonitor || desktop.focusedWindow != actual.focusedWindow {
+            let owner = desktop.windows?.first { $0.id == desktop.focusedWindow }?.identity
+            let window = actual.windows?.first { $0.identity == owner }?.id
             try backend.focus(monitor: survivor.monitor, window: window)
         }
     }

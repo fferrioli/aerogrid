@@ -46,6 +46,26 @@ extension DynamicEngineTests {
         XCTAssertEqual(engine.map.spaces, saved)
     }
 
+    func testRejectedPickerSwitchDoesNotReplayEitherUnchangedDisplay() throws {
+        let target = try splitAcrossDisplays()
+        let before = backend.screen
+        backend.failActivation = target.workspace
+        var restores = 0
+        var refocuses = 0
+        backend.onRestore = { _ in restores += 1 }
+        backend.onMonitorFocus = { _ in refocuses += 1 }
+        backend.calls = []
+        XCTAssertThrowsError(try engine.jump(cellID: target.id, displayID: laptop.id))
+        XCTAssertEqual(backend.calls.filter { $0.hasPrefix("activate:") }, ["activate:\(target.workspace)"])
+        XCTAssertEqual(restores, 0)
+        XCTAssertEqual(refocuses, 0)
+        XCTAssertEqual(backend.screen, before)
+        backend.failActivation = nil
+        try engine.jump(cellID: target.id, displayID: laptop.id)
+        XCTAssertEqual(backend.screen.nativeVisible?[laptop.monitor], 1)
+        XCTAssertEqual(backend.screen.visible[ultra.monitor], before.visible[ultra.monitor])
+    }
+
     func testCollisionUsesAFreeSlotForBothNavigationAndPickingAndDoesNotRewriteBoards() throws {
         let native = try splitAcrossDisplays()
         var saved = engine.state

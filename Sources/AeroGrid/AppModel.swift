@@ -62,6 +62,7 @@ final class AppModel: ObservableObject {
     private let input: GestureInput
     private let queue = DispatchQueue(label: "AeroGrid.engine", qos: .userInitiated)
     private var timer: DispatchSourceTimer?
+    private var nativeRefresh: DispatchWorkItem?
     private var busy = false
     var hasPendingWork: Bool { busy || !pendingOperations.isEmpty }
     private var pendingOperations: [(action: DiagnosticAction, submittedAt: TimeInterval, feedback: Bool, control: Bool, completion: ((Error?) -> Void)?, work: (DynamicEngine) throws -> Void)] = []
@@ -192,6 +193,11 @@ final class AppModel: ObservableObject {
         timer.schedule(deadline: .now(), repeating: 2)
         timer.setEventHandler { [weak self] in self?.refresh() }
         timer.resume(); self.timer = timer
+        notifications.append(NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.scheduleNativeRefresh(after: 0.45)
+        })
         notifications.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             self?.diagnostics.event("lifecycle", ["event": "display-parameters-changed"], repeating: "display-parameters-changed")
             self?.input.reset()
@@ -226,6 +232,7 @@ final class AppModel: ObservableObject {
         })
     }
     func stop() {
+        nativeRefresh?.cancel()
         timer?.cancel(); input.stop(); deferredContacts.removeAll(); pendingOperations.removeAll()
         diagnostics.event("lifecycle", ["event": "stopped"])
         diagnostics.flush()
@@ -343,6 +350,9 @@ final class AppModel: ObservableObject {
                 }
                 if !self.gate.isOpen(at: ProcessInfo.processInfo.systemUptime), self.message != self.restMessage { self.message = self.restMessage }
                 self.writeHealth()
+                if events.contains(where: { $0.kind == .fullscreenDoubt && $0.reason == "windowed" && $0.count == 1 }) {
+                    self.scheduleNativeRefresh(after: 0.25)
+                }
                 completion?(error)
                 while !self.pendingOperations.isEmpty {
                     let next = self.pendingOperations.removeFirst()
@@ -395,6 +405,15 @@ final class AppModel: ObservableObject {
         let snapshot = DiagnosticSnapshot(map: engine.map, configuration: engine.configuration,
             desktop: engine.observed, activeGrids: engine.state.activeGrids, aliases: history.aliases)
         history.observe(.map, snapshot, operation: operation)
+    }
+    // A native transition can start just after a regular poll. Re-check it
+    // without installing a faster repeating timer or bypassing the lock gate.
+    private func scheduleNativeRefresh(after delay: TimeInterval) {
+        guard !isPreview, !paused, !shuttingDown else { return }
+        nativeRefresh?.cancel()
+        let item = DispatchWorkItem { [weak self] in self?.refresh() }
+        nativeRefresh = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
     func refresh() {
         guard !shuttingDown else { return }
