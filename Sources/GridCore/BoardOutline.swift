@@ -27,7 +27,7 @@ public struct BoardOutline {
         }
         return vacancies.min { score($0) < score($1) }
     }
-    public init(spaces:[Space]) {
+    public init(spaces: [Space], reserved: [SpaceRect] = []) {
         minRow = spaces.map(\.row).min() ?? 0
         minColumn = spaces.map(\.column).min() ?? 0
         maxRow = spaces.map { $0.rect.bottom }.max() ?? 1
@@ -44,8 +44,11 @@ public struct BoardOutline {
             }
         }
         if spaces.isEmpty { points.insert(GridPoint(row:0,column:0)) }
-        vacancies = points.filter { point in !spaces.contains { $0.rect.contains(row:point.row,column:point.column) } }
-            .sorted { ($0.row,$0.column) < ($1.row,$1.column) }
+        let occupied = spaces.map(\.rect) + reserved
+        vacancies = points.filter { point in
+            SpaceRect(row: point.row, column: point.column).isValid &&
+                !occupied.contains { $0.contains(row: point.row, column: point.column) }
+        }.sorted { ($0.row,$0.column) < ($1.row,$1.column) }
     }
 }
 

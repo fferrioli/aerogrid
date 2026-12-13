@@ -1,15 +1,60 @@
 @testable import AppBundle
 import Common
 import CoreGraphics
+import PrivateApi
 import XCTest
 
+private final class GridStatusTestApp: AbstractApp {
+    let pid: Int32 = 123
+    let rawAppBundleId: String? = "test.other-app"
+    let name: String? = "Other Application"
+    let execPath: String? = nil
+    let bundlePath: String? = nil
+
+    @MainActor func getFocusedWindow(_ cm: CancellationMode) -> Window? { nil }
+}
+
+private final class GridStatusTestWindow: Window {
+    override func getTitle(_ cm: CancellationMode) async throws -> String { "" }
+}
+
 @MainActor final class GridLayoutCommandTest: XCTestCase {
+    func testDockSwipeTargetsBothPhasesAtTheRequestedDisplayWithoutPosting() throws {
+        for point in [CGPoint(x: 2560, y: 720), CGPoint(x: -860, y: 1993)] {
+            for ended in [false, true] {
+                let event = try XCTUnwrap(AeroGridCreateSpaceSwipe(point, 1, ended))
+                XCTAssertEqual(event.location, point)
+                XCTAssertEqual(event.getIntegerValueField(try XCTUnwrap(CGEventField(rawValue: 132))), ended ? 4 : 1)
+            }
+        }
+    }
     override func setUp() async throws { setUpWorkspacesForTests() }
     private func execute(_ args: [String]) async -> CmdIoImpl {
         let io = CmdIoImpl(stdin: .emptyStdin)
         _ = await parseCommand(args).cmdOrDie.run(.defaultEnv, io)
         return io
     }
+    func testPinnedFloatRoundTripAndReturnToTiling() async throws {
+        let ws = focus.workspace
+        let w = TestWindow.new(id: 42, parent: ws.rootTilingContainer)
+        let original = await execute(["grid-layout", "snapshot"])
+        let json = original.stdout.joined()
+        var snapshot = try JSONDecoder().decode(GridLayoutSnapshot.self, from: Data(json.utf8))
+        snapshot.tree.children = []
+        snapshot.floating = [GridFloat(id: 42, pid: w.app.pid, x: 0.1, y: 0.2, width: 0.4, height: 0.5, pinned: true)]
+        let pin = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self)
+        let result = await execute(["grid-layout", "--data", pin, "restore"])
+        XCTAssertTrue(result.stderr.isEmpty)
+        XCTAssertTrue(w.gridPinned && w.isFloating)
+        let current = await execute(["grid-layout", "snapshot"])
+        let saved = try JSONDecoder().decode(GridLayoutSnapshot.self, from: Data(current.stdout.joined().utf8))
+        XCTAssertEqual(saved.floating.first?.pinned, true)
+        let restored = await execute(["grid-layout", "--data", json, "restore"])
+        XCTAssertTrue(restored.stderr.isEmpty)
+        XCTAssertFalse(w.isFloating)
+        XCTAssertFalse(w.gridPinned)
+    }
+
     func testManagementStatusRemainsReadOnlyWhileDisabled() async throws {
         let previous = TrayMenuModel.shared.isEnabled
         defer { TrayMenuModel.shared.isEnabled = previous }
@@ -88,6 +133,22 @@ import XCTest
         display.current = 2
         XCTAssertTrue(gridHasInterveningSpace(display, destination: 3))
     }
+    func testDirectFocusRequiresExactWindowAndIndependentDisplayEvidence() {
+        let display = GridNativeDisplay(id: "external", current: 8, spaces: [(3, 0), (6, 4), (8, 4)])
+        func canFocus(_ destination: UInt64, _ spaces: [UInt64], nativeCount: Int = 2) -> Bool {
+            gridCanFocusTarget(display, destination: destination, windowSpaces: spaces,
+                               monitorCount: 2, nativeDisplayCount: nativeCount)
+        }
+        XCTAssertTrue(canFocus(3, [3]))
+        XCTAssertTrue(canFocus(6, [6]))
+        XCTAssertFalse(canFocus(8, [8]))
+        XCTAssertFalse(canFocus(3, [31]))
+        XCTAssertFalse(canFocus(3, [3, 31]))
+        XCTAssertFalse(canFocus(3, []))
+        XCTAssertFalse(canFocus(3, [3], nativeCount: 1))
+        XCTAssertFalse(canFocus(31, [31]))
+    }
+
     func testNormalAndNativeTargetsInSharedWorkspaceAreIndependent() async throws {
         let ws = Workspace.get(byName: name)
         let full = TestWindow.new(id: 1, parent: ws.rootTilingContainer)
@@ -752,6 +813,26 @@ import XCTest
         try await checkStandardHomeRecovery(floating: false, nativeSpace: .fullscreen)
     }
 
+    func testRediscoveryPreservesTheTiledHomeBeforeClosedWindowCacheReplay() async throws {
+        let current = Workspace.get(byName: "grid-rediscovery")
+        let known = TestWindow.new(id: 1, parent: current.rootTilingContainer)
+        _ = known.focusWindow()
+        let saved = await execute(["grid-layout", "snapshot"])
+        let boot = try JSONDecoder().decode(GridLayoutSnapshot.self, from: Data(saved.stdout.joined().utf8)).boot
+        let home = GridWindowHome(id: 99, pid: known.app.pid, boot: boot, workspace: "grid-origin", floating: false)
+        defer { gridForgetRecoveredWindowHome(home.id) }
+        let data = String(decoding: try JSONEncoder().encode([home]), as: UTF8.self)
+        let result = await execute(["grid-layout", "--data", data, "recover-homes"])
+        XCTAssertTrue(result.stderr.isEmpty)
+        let returning = TestWindow.new(id: home.id, parent: current.floatingWindowsContainer)
+        XCTAssertFalse(gridReattachNativeWindow(returning, ownsBackendUI: false, nativeSpaceKind: { _ in .fullscreen }))
+        XCTAssertFalse(gridReattachNativeWindow(returning, ownsBackendUI: true, nativeSpaceKind: { _ in .unknown }))
+        XCTAssertTrue(gridReattachNativeWindow(returning, ownsBackendUI: true, nativeSpaceKind: { _ in .fullscreen }))
+        XCTAssertTrue(returning.parent === Workspace.get(byName: home.workspace).macOsNativeFullscreenWindowsContainer)
+        XCTAssertEqual(returning.layoutReason, .macos(prevParentKind: .tilingContainer))
+        XCTAssertTrue(focus.windowOrNil === known)
+    }
+
     func testRecoveredStandardFloatingHomeRetainsNativeFullscreen() async throws {
         try await checkStandardHomeRecovery(floating: true, nativeSpace: .fullscreen)
     }
@@ -786,9 +867,147 @@ import XCTest
         }
     }
 
+    private func configureStatusRules(_ rules: String) {
+        let parsed = parseConfig("on-window-detected = [\(rules)]")
+        XCTAssertEqual(parsed.strErrors, [])
+        config.onWindowDetected = parsed.config.onWindowDetected
+    }
+
+    private func statusInventory(ownsBackendUI: Bool = true) async throws -> [[String: Any]] {
+        let command = try XCTUnwrap(parseCommand(["grid-layout", "status"]).cmdOrDie as? GridLayoutCommand)
+        let io = CmdIoImpl(stdin: .emptyStdin)
+        let result = await command.run(.defaultEnv, io, ownsBackendUI: ownsBackendUI)
+        XCTAssertEqual(result, .succ)
+        XCTAssertTrue(io.stderr.isEmpty)
+        let value = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(io.stdout.joined().utf8)) as? [String: Any])
+        return try XCTUnwrap(value["windows"] as? [[String: Any]])
+    }
+
+    func testStatusMarksOnlyAppIDMatchedWorkspaceMoveRules() async throws {
+        let workspace = Workspace.get(byName: name)
+        TestWindow.new(id: 1, parent: workspace.rootTilingContainer)
+        let other = GridStatusTestWindow(id: 2, GridStatusTestApp(), lastFloatingSize: nil,
+            parent: workspace.rootTilingContainer, adaptiveWeight: 1, index: INDEX_BIND_LAST)
+        configureStatusRules("""
+            { if.app-id = 'bobko.AeroSpace.test-app', run = ['layout floating', 'move-node-to-workspace ruled'] }
+            """)
+
+        let inventory = try await statusInventory()
+        XCTAssertEqual(inventory.count, 2)
+        let matched = try XCTUnwrap(inventory.first { ($0["id"] as? NSNumber)?.uint32Value == 1 })
+        let unmatched = try XCTUnwrap(inventory.first { ($0["id"] as? NSNumber)?.uint32Value == other.windowId })
+        XCTAssertEqual(matched["ruled"] as? Bool, true)
+        XCTAssertNil(unmatched["ruled"])
+        XCTAssertEqual(workspace.rootTilingContainer.children.count, 2)
+        XCTAssertTrue(workspace.floatingWindowsContainer.children.isEmpty)
+        XCTAssertTrue(other.nodeWorkspace === workspace)
+    }
+
+    func testDiagnosticStatusIncludesBothPlacementAndOwnedRulePrecedence() async throws {
+        TestWindow.new(id: 1, parent: Workspace.get(byName: name).rootTilingContainer)
+        configureStatusRules("""
+            { if.app-id = 'bobko.AeroSpace.test-app', run = 'move-node-to-workspace ruled' }
+            """)
+        let command = try XCTUnwrap(parseCommand(["grid-layout", "--data", "diagnostics", "status"]).cmdOrDie as? GridLayoutCommand)
+        for ownsBackendUI in [true, false] {
+            let io = CmdIoImpl(stdin: .emptyStdin)
+            let result = await command.run(.defaultEnv, io, ownsBackendUI: ownsBackendUI)
+            XCTAssertEqual(result, .succ)
+            let value = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(io.stdout.joined().utf8)) as? [String: Any])
+            let inventory = try XCTUnwrap(value["windows"] as? [[String: Any]])
+            XCTAssertEqual(value["extensionVersion"] as? Int, 3)
+            XCTAssertNotNil(value["placementDiagnostics"])
+            XCTAssertEqual(inventory.first?["ruled"] as? Bool, ownsBackendUI ? true : nil)
+        }
+    }
+
+    func testStatusDoesNotMarkRulesWithoutWorkspaceMove() async throws {
+        TestWindow.new(id: 1, parent: Workspace.get(byName: name).rootTilingContainer)
+        configureStatusRules("""
+            { if.app-id = 'bobko.AeroSpace.test-app', run = ['layout floating'] }
+            """)
+        let inventory = try await statusInventory()
+        XCTAssertEqual(inventory.count, 1)
+        XCTAssertNil(inventory[0]["ruled"])
+    }
+
+    func testStatusConservativelyMarksTitleCondition() async throws {
+        TestWindow.new(id: 1, parent: Workspace.get(byName: name).rootTilingContainer)
+        configureStatusRules("""
+            { if.app-id = 'bobko.AeroSpace.test-app', if.window-title-regex-substring = '^unmatched-title$',
+              run = 'move-node-to-workspace ruled' }
+            """)
+        let inventory = try await statusInventory()
+        XCTAssertEqual(inventory.count, 1)
+        XCTAssertEqual(inventory[0]["ruled"] as? Bool, true)
+    }
+
+    func testStatusRespectsCaseInsensitiveAppNameCondition() async throws {
+        TestWindow.new(id: 1, parent: Workspace.get(byName: name).rootTilingContainer)
+        for (pattern, expected) in [("AEROSPACE.TEST-APP", true), ("other-app", false)] {
+            configureStatusRules("""
+                { if.app-name-regex-substring = '\(pattern)', run = 'move-node-to-workspace ruled' }
+                """)
+            let inventory = try await statusInventory()
+            XCTAssertEqual(inventory.count, 1)
+            if expected {
+                XCTAssertEqual(inventory[0]["ruled"] as? Bool, true)
+            } else {
+                XCTAssertNil(inventory[0]["ruled"])
+            }
+        }
+    }
+
+    func testStatusConservativelyIgnoresWorkspaceAndStartupConditions() async throws {
+        TestWindow.new(id: 1, parent: Workspace.get(byName: name).rootTilingContainer)
+        configureStatusRules("""
+            { if.app-id = 'bobko.AeroSpace.test-app', if.workspace = 'other-workspace',
+              if.during-aerospace-startup = true, run = 'move-node-to-workspace ruled' }
+            """)
+        let inventory = try await statusInventory()
+        XCTAssertEqual(inventory.count, 1)
+        XCTAssertEqual(inventory[0]["ruled"] as? Bool, true)
+    }
+
+    func testStatusConservativelyMarksCommandConditionWithoutExecutingIt() async throws {
+        let workspace = Workspace.get(byName: name)
+        let window = TestWindow.new(id: 1, parent: workspace.rootTilingContainer)
+        configureStatusRules("""
+            { if = 'move-node-to-workspace matcher-must-not-run', run = 'move-node-to-workspace ruled' }
+            """)
+        let inventory = try await statusInventory()
+        XCTAssertEqual(inventory.count, 1)
+        XCTAssertEqual(inventory[0]["ruled"] as? Bool, true)
+        XCTAssertTrue(window.nodeWorkspace === workspace)
+        XCTAssertFalse(Workspace.all.contains { $0.name == "matcher-must-not-run" || $0.name == "ruled" })
+    }
+
+    func testStandaloneStatusOmitsRuled() async throws {
+        TestWindow.new(id: 1, parent: Workspace.get(byName: name).rootTilingContainer)
+        configureStatusRules("""
+            { if.app-id = 'bobko.AeroSpace.test-app', run = 'move-node-to-workspace ruled' }
+            """)
+        let inventory = try await statusInventory(ownsBackendUI: false)
+        XCTAssertEqual(inventory.count, 1)
+        XCTAssertNil(inventory[0]["ruled"])
+    }
+
+    func testDeferredActivationCannotRaiseAnotherWindowOfTheSameApp() {
+        let workspace = Workspace.get(byName: "native-focus")
+        let first = TestWindow.new(id: 12, parent: workspace.macOsNativeFullscreenWindowsContainer)
+        let second = TestWindow.new(id: 13, parent: workspace.macOsNativeFullscreenWindowsContainer)
+        let home = GridWindowHome(id: 12, pid: first.app.pid, boot: "current", workspace: workspace.name, floating: false)
+        let target = GridDeferredNativeWindow(home: home, monitor: 1, appName: "Fixture", bundleID: "fixture")
+        XCTAssertTrue(target.owns(first, in: workspace))
+        XCTAssertFalse(target.owns(second, in: workspace))
+        first.bind(to: workspace.rootTilingContainer, adaptiveWeight: 1, index: INDEX_BIND_LAST)
+        XCTAssertFalse(target.owns(first, in: workspace))
+    }
+
     func testDeferredInventoryIncludesFullscreenNativeSpace() {
         let home = GridWindowHome(id: 99, pid: 4, boot: "test", workspace: "grid-home", floating: false)
         let deferred = GridDeferredNativeWindow(home: home, monitor: 1, appName: "", bundleID: "")
         XCTAssertEqual(deferred.inventory["nativeSpace"] as? String, "fullscreen")
+        XCTAssertNil(deferred.inventory["ruled"])
     }
 }

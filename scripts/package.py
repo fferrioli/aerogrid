@@ -18,7 +18,8 @@ def package(output):
         "vendor/AeroSpace/.build/release/aerospace",
         "vendor/AeroSpace/docs/config-examples/default-config.toml",
         "scripts/install.py", "scripts/uninstall.py", "scripts/configuration.py", "scripts/update-worker.py",
-        ".build/build-info.json",
+        ".build/build-info.json", "scripts/setup-signing.py", "THIRD_PARTY_NOTICES.md",
+        "vendor/SwipeAeroSpace/LICENSE", "UPSTREAM.md",
     ]
     for name in files:
         if not (ROOT / name).is_file():

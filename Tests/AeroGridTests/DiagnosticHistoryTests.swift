@@ -146,7 +146,16 @@ final class DiagnosticHistoryTests: XCTestCase {
         XCTAssertThrowsError(try backend.desktop())
         XCTAssertThrowsError(try backend.desktop())
         history.flush()
-        let rows = try records()
+        let recorded = try records()
+        // A cold start can legitimately add one slow, successful status record.
+        let rows = recorded.filter { row in
+            guard row["kind"] as? String == "command", let payload = row["payload"] as? [String: Any],
+                  payload["outcome"] as? String == "ok" else { return true }
+            XCTAssertEqual(payload["command"] as? String, "status")
+            XCTAssertGreaterThanOrEqual(payload["elapsedMs"] as? Int ?? -1, 500)
+            return false
+        }
+        XCTAssertLessThanOrEqual(recorded.count - rows.count, 1)
         XCTAssertEqual(rows.compactMap { $0["kind"] as? String }, ["backend", "command", "backend"])
         let failure = try XCTUnwrap(rows[1]["payload"] as? [String: Any])
         XCTAssertEqual(failure["outcome"] as? String, "nativeUnavailable")
@@ -159,7 +168,7 @@ final class DiagnosticHistoryTests: XCTestCase {
         try FileManager.default.removeItem(at: root.appendingPathComponent("reject"))
         XCTAssertEqual(try backend.desktop().windows, [])
         history.flush()
-        XCTAssertEqual(try records().count, 3)
+        XCTAssertEqual(try records().count, recorded.count)
         XCTAssertEqual(try String(contentsOf: flags, encoding: .utf8).split(separator: "\n").last, "grid-layout status")
     }
 }

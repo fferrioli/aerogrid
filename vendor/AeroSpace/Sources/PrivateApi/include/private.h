@@ -26,6 +26,6 @@
 AXError _AXUIElementGetWindow(AXUIElementRef element, uint32_t *identifier);
 CFArrayRef _Nullable AeroGridCopyDisplaySpaces(void) CF_RETURNS_RETAINED;
 CFArrayRef _Nullable AeroGridCopyWindowSpaces(uint32_t window) CF_RETURNS_RETAINED;
-bool AeroGridPostSpaceSwipe(CGPoint point, int direction);
+CGEventRef _Nullable AeroGridCreateSpaceSwipe(CGPoint point, int direction, bool ended) CF_RETURNS_RETAINED;
 
 #endif

@@ -32,6 +32,9 @@ final class SpaceMoveSurfaceView: NSView {
         else { Self.surfaces.add(self) }
     }
     override func hitTest(_ point: NSPoint) -> NSView? {
+        // Secondary clicks belong to the SwiftUI header context menu beneath the drag surface.
+        if let event = NSApp.currentEvent, event.type == .rightMouseDown ||
+            (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) { return nil }
         let local = convert(point,from:superview)
         return headers.contains(where: { $0.1.contains(local) }) ? self : nil
     }

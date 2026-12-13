@@ -12,6 +12,7 @@ func gridUnhiddenFloatingRect(position: CGPoint, size: CGSize, workspace: Rect) 
 final class MacWindow: Window {
     let macApp: MacApp
     private var prevUnhiddenProportionalPositionInsideWorkspaceRect: CGPoint?
+    private var gridPendingFloatingSize: CGSize?
 
     @MainActor
     private init(_ id: UInt32, _ actor: MacApp, lastFloatingSize: CGSize?, parent: NonLeafTreeNodeObject, adaptiveWeight: CGFloat, index: Int) {
@@ -41,7 +42,7 @@ final class MacWindow: Window {
         if let existing = allWindowsMap[windowId] { return existing }
         let window = MacWindow(windowId, macApp, lastFloatingSize: rect?.size, parent: data.parent, adaptiveWeight: data.adaptiveWeight, index: data.index)
         allWindowsMap[windowId] = window
-
+        if gridReattachNativeWindow(window) { return window }
         try await debugWindowsIfRecording(window, .cancellable)
         if try await !restoreClosedWindowsCacheIfNeeded(newlyDetectedWindow: window) {
             await runOnWindowDetected(ifConventional: window)
@@ -99,6 +100,13 @@ final class MacWindow: Window {
         let parent = unbindFromParent().parent
         let deadWindowWorkspace = parent.nodeWorkspace
         let focus = focus
+        if gridOwnsBackendUI(), parent is MacosFullscreenWindowsContainer,
+           let home = deadWindowWorkspace, !home.isVisible, focus.workspace === home {
+            // A detached native focus must not reveal a hidden sibling on AX loss.
+            let monitor = gridNativeMonitor(windowID: windowId) ?? home.workspaceMonitor
+            _ = setFocus(to: monitor.activeWorkspace.toLiveFocus())
+            return
+        }
         if let deadWindowWorkspace, deadWindowWorkspace == focus.workspace ||
             !gridOwnsBackendUI() && deadWindowWorkspace == prevFocusedWorkspace && prevFocusedWorkspaceDate.distance(to: .now) < 1
         {
@@ -140,6 +148,9 @@ final class MacWindow: Window {
     // todo it's part of the window layout and should be moved to layoutRecursive.swift
     @MainActor
     func hideInCorner(_ corner: OptimalHideCorner) async throws {
+        // macOS hides native Spaces itself. Parking them can leak a corner
+        // frame into the exit animation when their logical home is hidden.
+        if parent is MacosFullscreenWindowsContainer && gridOwnsBackendUI() { return }
         guard let nodeMonitor else { return }
         // Don't accidentally override prevUnhiddenEmulationPosition in case of subsequent `hideInCorner` calls
         if !isHiddenInCorner {
@@ -185,11 +196,12 @@ final class MacWindow: Window {
             case .floatingWindow:
                 let frame = gridUnhiddenFloatingRect(position: prevUnhiddenProportionalPositionInsideWorkspaceRect,
                     size: lastFloatingSize ?? .zero, workspace: nodeWorkspace.workspaceMonitor.rect)
-                setAxFrame(frame.topLeftCorner, nil)
+                setAxFrame(frame.topLeftCorner, gridPendingFloatingSize)
             case .macosNativeFullscreenWindow, .macosNativeHiddenAppWindow, .macosNativeMinimizedWindow,
                  .macosPopupWindow, .tiling, .rootTilingContainer, .shimContainerRelation: break
         }
 
+        gridPendingFloatingSize = nil
         self.prevUnhiddenProportionalPositionInsideWorkspaceRect = nil
     }
 
@@ -207,6 +219,19 @@ final class MacWindow: Window {
 
     override func getAxRect(_ cm: CancellationMode) async throws -> Rect? {
         try await macApp.getAxRect(windowId, cm)
+    }
+
+    /// A parked window must remain in its corner until the workspace is shown.
+    @MainActor func gridSetFloatingFrame(_ point: CGPoint, size: CGSize, in workspace: Workspace) {
+        lastFloatingSize = size
+        if isHiddenInCorner {
+            gridPendingFloatingSize = size
+            let rect = workspace.workspaceMonitor.rect
+            prevUnhiddenProportionalPositionInsideWorkspaceRect = CGPoint(
+                x: (point.x - rect.minX) / max(1, rect.width), y: (point.y - rect.minY) / max(1, rect.height))
+            return
+        }
+        setAxFrame(point, size)
     }
 
     @MainActor override func getGridSnapshotRect(_ cm: CancellationMode) async throws -> Rect? {

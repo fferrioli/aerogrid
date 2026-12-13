@@ -87,7 +87,7 @@ struct WindowDragSource: NSViewRepresentable {
     func makeNSView(context:Context) -> WindowDragSourceView { WindowDragSourceView() }
     func updateNSView(_ view:WindowDragSourceView,context:Context) {
         view.model = model; view.owner = window; view.spaceID = spaceID; view.open = open
-        view.toolTip = "\(window.appName) · \(window.title) · Arrastrá para mover esta ventana"
+        view.toolTip = "\(window.appName) · \(window.title) · \(window.mode.title) · Clic derecho para cambiar el modo"
     }
 }
 
@@ -145,8 +145,18 @@ final class WindowDragSourceView: NSView {
     }
     override func menu(for event:NSEvent) -> NSMenu? {
         let menu = NSMenu()
-        for (title,action) in [("Mover a otro espacio…",#selector(chooseDestination)),("Extraer a nuevo espacio",#selector(extract))] {
-            let item = NSMenuItem(title:title,action:action,keyEquivalent:""); item.target = self; menu.addItem(item)
+        if let owner {
+            menu.addItem(.sectionHeader(title: owner.menuName))
+            if let model, owner.canChangeMode {
+                WindowModeItem.append(to: menu, model: model, window: owner)
+                menu.addItem(.separator())
+            }
+        }
+        for (title,symbol,action) in [("Mover a otro espacio…","arrow.right.square",#selector(chooseDestination)),
+                                      ("Mover a un espacio nuevo","plus.square",#selector(extract))] {
+            let item = NSMenuItem(title:title,action:action,keyEquivalent:""); item.target = self
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            menu.addItem(item)
         }
         return menu
     }

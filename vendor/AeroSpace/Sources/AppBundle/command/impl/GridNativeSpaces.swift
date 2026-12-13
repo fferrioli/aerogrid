@@ -104,11 +104,15 @@ struct GridFullscreenUnknownTracker {
 @MainActor func gridNativeMonitor(windowSpaces: [UInt64]?, displays: [GridNativeDisplay]?) -> MonitorInfo? {
     guard let displays, let windowSpaces,
           let display = displays.first(where: { d in d.spaces.contains { $0.type == 4 && windowSpaces.contains($0.id) } }) else { return nil }
-    return sortedMonitorInfos.first { monitor in
+    return gridMonitor(displayID: display.id)
+}
+
+@MainActor func gridMonitor(displayID: String) -> MonitorInfo? {
+    sortedMonitorInfos.first { monitor in
         let screen = NSScreen.screens[monitor.monitorAppKitNsScreenScreensId - 1]
         let cg = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
         guard let uuid = CGDisplayCreateUUIDFromDisplayID(cg)?.takeRetainedValue() else { return false }
-        return CFUUIDCreateString(nil, uuid) as String == display.id
+        return CFUUIDCreateString(nil, uuid) as String == displayID
     }
 }
 
@@ -156,7 +160,7 @@ struct GridFullscreenUnknownTracker {
 }
 
 @MainActor func gridNativeActivate(_ workspace: Workspace, selected: Window? = nil, normal: Bool = false,
-                                   targetMonitor: MonitorInfo? = nil, preferDirectFullscreenFocus: Bool = false) async throws {
+                                   targetMonitor: MonitorInfo? = nil, preferDirectFocus: Bool = false) async throws {
     if isUnitTest { return }
     guard let displays = nativeDisplays(), !displays.isEmpty else { throw NSError(domain: "Native Spaces API unavailable", code: 1) }
     let monitor = targetMonitor ?? workspace.workspaceMonitor
@@ -169,21 +173,21 @@ struct GridFullscreenUnknownTracker {
     if display.spaces.first(where: { $0.id == display.current })?.type == 0 { gridDesktopSpaces[display.id] = display.current }
     let candidate = normal ? nil : (selected ?? gridActivationWindow(workspace))
     let fullscreen = candidate.flatMap { w in workspace.macOsNativeFullscreenWindowsContainer.children.contains(w) ? w : nil }
-    var destination: UInt64?
-    if let fullscreen {
-        let spaces = AeroGridCopyWindowSpaces(fullscreen.windowId) as? [NSNumber] ?? []
-        destination = spaces.map(\.uint64Value).first { id in display.spaces.contains { $0.id == id && $0.type == 4 } }
+    let windowSpaces = (fullscreen ?? selected).flatMap { gridWindowSpaceIDs($0.windowId) } ?? []
+    let destination: UInt64?
+    if fullscreen != nil {
+        destination = windowSpaces.first { id in display.spaces.contains { $0.id == id && $0.type == 4 } }
     } else {
         // An explicit normal target may live on a different desktop from the last cached one.
-        let spaces = selected.map { AeroGridCopyWindowSpaces($0.windowId) as? [NSNumber] ?? [] } ?? []
-        destination = spaces.map(\.uint64Value).first { id in display.spaces.contains { $0.id == id && $0.type == 0 } }
+        destination = windowSpaces.first { id in display.spaces.contains { $0.id == id && $0.type == 0 } }
             ?? gridDesktopSpaces[display.id].flatMap { id in display.spaces.contains { $0.id == id && $0.type == 0 } ? id : nil }
             ?? display.spaces.first(where: { $0.type == 0 })?.id
     }
     guard let destination else { throw NSError(domain: "Native fullscreen target isn't available on this display", code: 1) }
-    if preferDirectFullscreenFocus, monitorInfos.count == 1, let fullscreen = fullscreen as? MacWindow,
-       gridHasInterveningSpace(display, destination: destination),
-       try await gridTryDirectFullscreenFocus(fullscreen, displayID: display.id, destination: destination) {
+    if preferDirectFocus, let window = selected as? MacWindow,
+       gridCanFocusTarget(display, destination: destination, windowSpaces: windowSpaces,
+                          monitorCount: monitorInfos.count, nativeDisplayCount: displays.count),
+       try await gridTryDirectFocus(window, displayID: display.id, destination: destination) {
         return
     }
     try await gridNativeSwitch(display: display, destination: destination, monitor: monitor)
@@ -195,7 +199,19 @@ func gridHasInterveningSpace(_ display: GridNativeDisplay, destination: UInt64) 
     return abs(end - start) > 1
 }
 
-@MainActor private func gridTryDirectFullscreenFocus(_ window: MacWindow, displayID: String, destination: UInt64) async throws -> Bool {
+/// An explicit target can bypass intermediate Spaces, including the return to a
+/// normal window. Never raise a parked window belonging to a different monitor.
+func gridCanFocusTarget(_ display: GridNativeDisplay, destination: UInt64, windowSpaces: [UInt64],
+                        monitorCount: Int, nativeDisplayCount: Int) -> Bool {
+    guard monitorCount == nativeDisplayCount, display.current != destination,
+          windowSpaces == [destination],
+          let source = display.spaces.first(where: { $0.id == display.current }),
+          let target = display.spaces.first(where: { $0.id == destination }) else { return false }
+    if target.type == 0 { return source.type == 4 }
+    return target.type == 4 && (monitorCount > 1 || gridHasInterveningSpace(display, destination: destination))
+}
+
+@MainActor private func gridTryDirectFocus(_ window: MacWindow, displayID: String, destination: UInt64) async throws -> Bool {
     // Activation can select another window of the same app or leave the current Space unchanged.
     let focusJob = window.macAppUnsafe.nativeFocus(window.windowId)
     defer { focusJob?.cancel() }
@@ -210,12 +226,8 @@ func gridHasInterveningSpace(_ display: GridNativeDisplay, destination: UInt64) 
 }
 
 @MainActor func gridNativeFocusSpace(_ space: UInt64) async throws {
-    guard let display = nativeDisplays()?.first(where: { $0.spaces.contains { $0.id == space } }), let monitor = sortedMonitorInfos.first(where: { m in
-        let screen = NSScreen.screens[m.monitorAppKitNsScreenScreensId - 1]
-        let cg = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
-        guard let uuid = CGDisplayCreateUUIDFromDisplayID(cg)?.takeRetainedValue() else { return false }
-        return CFUUIDCreateString(nil, uuid) as String == display.id
-    }) else { throw NSError(domain: "Native Space unavailable", code: 1) }
+    guard let display = nativeDisplays()?.first(where: { $0.spaces.contains { $0.id == space } }),
+          let monitor = gridMonitor(displayID: display.id) else { throw NSError(domain: "Native Space unavailable", code: 1) }
     try await gridNativeSwitch(display: display, destination: space, monitor: monitor)
 }
 
@@ -225,15 +237,41 @@ func gridHasInterveningSpace(_ display: GridNativeDisplay, destination: UInt64) 
     if nativeDisplays()?.count == 1 && monitorInfos.count > 1 {
         throw NSError(domain: "Enable Displays have separate Spaces for independent native fullscreen navigation", code: 1)
     }
-    // Target the display temporarily; restore the pointer after verified native navigation.
-    let oldPoint = CGEvent(source: nil)?.location
-    defer { if let oldPoint { CGWarpMouseCursorPosition(oldPoint) } }
+    // Retained homes have no AX window to raise. Route both Dock events to
+    // the actual screen even if the picker is on a different one.
+    let point = monitor.rect.center
+    guard let oldPoint = CGEvent(source: nil)?.location else { throw NSError(domain: "Cannot read pointer position", code: 1) }
+    var warped = false
+    defer {
+        // Don't snap back if the user moved the pointer during the transition.
+        if warped, let now = CGEvent(source: nil)?.location, abs(now.x - point.x) <= 1, abs(now.y - point.y) <= 1 {
+            CGWarpMouseCursorPosition(oldPoint)
+        }
+    }
     for _ in 0..<display.spaces.count {
         guard let current = nativeDisplays()?.first(where: { $0.id == display.id }),
               let currentIndex = current.spaces.firstIndex(where: { $0.id == current.current }),
               let destinationIndex = current.spaces.firstIndex(where: { $0.id == destination }) else { throw NSError(domain: "Display or Space disappeared during native navigation", code: 1) }
         if current.current == destination { return }
-        guard AeroGridPostSpaceSwipe(monitor.rect.center, destinationIndex > currentIndex ? 1 : -1) else { throw NSError(domain: "Cannot post native space switch", code: 1) }
+        let direction: Int32 = destinationIndex > currentIndex ? 1 : -1
+        if !warped {
+            guard CGWarpMouseCursorPosition(point) == .success else { throw NSError(domain: "Cannot target native display", code: 1) }
+            warped = true
+            try await Task.sleep(for: .milliseconds(30))
+            guard let targeted = nativeDisplays()?.first(where: { $0.id == display.id }) else {
+                throw NSError(domain: "Display disappeared during native navigation", code: 1)
+            }
+            if targeted.current == destination { return }
+            guard targeted.current == current.current, targeted.spaces.map(\.id) == current.spaces.map(\.id) else {
+                throw NSError(domain: "Spaces changed during native navigation", code: 1)
+            }
+        }
+        guard let begin = AeroGridCreateSpaceSwipe(point, direction, false),
+              let end = AeroGridCreateSpaceSwipe(point, direction, true) else {
+            throw NSError(domain: "Cannot post native space switch", code: 1)
+        }
+        begin.post(tap: .cgSessionEventTap)
+        end.post(tap: .cgSessionEventTap)
         var changed = false
         for _ in 0..<30 {
             try await Task.sleep(for: .milliseconds(30))

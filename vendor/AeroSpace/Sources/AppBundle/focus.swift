@@ -68,12 +68,23 @@ private struct FrozenFocus: AeroAny, Equatable, Sendable {
     if oldFocus.workspace != newFocus.workspace {
         oldFocus.windowOrNil?.markAsMostRecentChild()
     }
-
     _focus = newFocus.frozen
-    let status = newFocus.workspace.workspaceMonitor.setActiveWorkspace(newFocus.workspace)
-
+    // A native fullscreen can share its logical workspace with windows
+    // parked on another monitor. Focusing it must not reveal those siblings.
+    let status = gridKeepsOtherDesktop(newFocus) || newFocus.workspace.workspaceMonitor.setActiveWorkspace(newFocus.workspace)
     newFocus.windowOrNil?.markAsMostRecentChild()
     return status
+}
+
+@MainActor func gridKeepsOtherDesktop(
+    _ target: LiveFocus,
+    owned: Bool = gridOwnsBackendUI(),
+    nativeMonitor: @MainActor (Window) -> Int? = { gridNativeMonitor($0)?.monitorId_oneBased },
+) -> Bool {
+    guard owned, let window = target.windowOrNil, window.parent is MacosFullscreenWindowsContainer,
+          !target.workspace.isVisible, let physical = nativeMonitor(window),
+          let home = target.workspace.workspaceMonitor.monitorId_oneBased else { return false }
+    return physical != home
 }
 extension Window {
     @MainActor func focusWindow() -> Bool {
