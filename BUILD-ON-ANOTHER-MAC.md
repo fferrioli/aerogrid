@@ -1,142 +1,104 @@
-# Compilar AeroGrid en otra Mac sin membresía paga
+# Instalar AeroGrid en tu Mac
 
-La compilación local no necesita Developer ID ni la membresía del Apple Developer
-Program. Normalmente permite ejecutar una app creada en esa Mac sin la excepción
-para un ejecutable descargado. Una política corporativa que también limite los
-binarios locales puede bloquearla igualmente; en ese caso hace falta autorización
-de IT. Este procedimiento no desactiva Gatekeeper ni cambia políticas del equipo.
+[Ver la demo de 20 segundos](https://raw.githubusercontent.com/fferrioli/aerogrid/main/docs/media/aerogrid.mp4) · [Ver ejemplos](README.md#try-it) · [Solucionar problemas](docs/troubleshooting.md)
 
-Si ya recibiste el paquete de prueba `AeroGrid-AppleSilicon.zip`, extraelo completo en una Mac con Apple Silicon, macOS 14 o posterior y Python 3.9 o posterior. Cerrá otros gestores y abrí `Install AeroGrid.command`. En una instalación nueva podés elegir la firma local. Continuá en el paso 5. El paquete no está notarizado. Las actualizaciones desde el menú sí requieren las herramientas de compilación.
+**¿Ya lo tenés instalado?** Hacé clic derecho en el ícono de la barra de menú y elegí **Buscar actualizaciones…**. Si aparece **Actualizar AeroGrid…**, pulsalo y dejá que la app se reinicie. [Cómo funciona la actualización](docs/updates.es.md).
 
-## 1. Comprobar las herramientas
+## Primera instalación
 
-Abrí Terminal en la Mac de destino y ejecutá:
+Necesitás **macOS 14 o posterior**, **Swift 6.2 o posterior** con un SDK compatible, **Python 3.9 o posterior**, Git e internet. El motor de ventanas viene incluido. Para usar gestos necesitás un trackpad multitáctil.
+
+<details>
+<summary>Cómo comprobar si tenés las herramientas</summary>
+
+Abrí Terminal y ejecutá estos comandos.
 
 ```sh
 sw_vers -productVersion
-xcode-select -p
+git --version
 swift --version
 python3 --version
 ```
 
-Se necesita Swift **6.2 o posterior**, un SDK de macOS compatible y Python **3.9
-o posterior**. El runtime de AeroGrid requiere macOS 14+, pero las herramientas
-para compilarlo tienen sus propios requisitos: por ejemplo, Xcode 26 requiere
-macOS 15.6 o posterior. Las Command Line Tools de Xcode 26 también incluyen Swift;
-no hace falta instalar todo Xcode si las herramientas de línea de comandos están
-disponibles para esa versión de macOS.
+Si faltan las herramientas de desarrollo, ejecutá `xcode-select --install`, completá la instalación de Apple y volvé a comprobar las versiones. Si Swift es anterior a 6.2, actualizá las Command Line Tools o Xcode. Las herramientas pueden requerir una versión de macOS más reciente que la app.
 
-Si faltan las herramientas, pedí su instalación desde Terminal:
+[Instalar las herramientas de Apple](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools/) · [Compatibilidad de Xcode](https://developer.apple.com/xcode/system-requirements)
 
-```sh
-xcode-select --install
-```
+</details>
 
-Terminá la instalación de Apple y repetí las comprobaciones. Si el sistema solicita
-credenciales de administrador que no tenés, pedile a IT las Command Line Tools
-con Swift 6.2+. Si Swift sigue siendo anterior a 6.2, puede hacer falta una
-actualización compatible desde Actualización de software o el portal de descargas
-de Apple. No continúes con Swift 6.0/6.1.
+### 1. Cerrá otros gestores de ventanas
 
-Referencias de Apple:
-- https://developer.apple.com/documentation/xcode/installing-the-command-line-tools/
-- https://developer.apple.com/xcode/system-requirements
+Si usás AeroSpace, cerralo antes de empezar. AeroGrid se instala en `~/Applications` y respalda la configuración existente. Podés compilarlo sin `sudo` y sin membresía paga de Apple Developer.
 
-## 2. Obtener el código
+<details>
+<summary>Opcional · Conservar los permisos entre actualizaciones</summary>
 
-Desde Terminal:
+Con la firma predeterminada, macOS puede volver a pedirte Accesibilidad después de cada actualización. Para mantener la misma firma, agregá una línea con `python3 scripts/setup-signing.py &&` justo antes de `python3 scripts/install.py` en el bloque siguiente.
+
+El comando crea una identidad autofirmada **AeroGrid Local Code Signing** en tu llavero de inicio de sesión. La primera vez tenés que aprobar las dos apps. El certificado no se marca como confiable ni cambia Gatekeeper. Podés consultar su estado con `python3 scripts/setup-signing.py --status` o eliminarlo con `python3 scripts/setup-signing.py --remove`.
+
+</details>
+
+### 2. Copiá el bloque completo en Terminal
 
 ```sh
-mkdir -p "$HOME/Developer"
-cd "$HOME/Developer"
-git clone https://github.com/fferrioli/aerogrid.git
-cd aerogrid
-```
-
-El repositorio incluye las fuentes modificadas del backend; no necesita submódulos
-ni una instalación separada de AeroSpace. No incluye configuraciones personales,
-estado guardado ni aplicaciones precompiladas.
-
-Como alternativa, `python3 scripts/package-source.py` genera un ZIP de fuentes
-para transferir desde otra Mac. Extraelo y abrí esa carpeta desde Terminal antes
-de continuar.
-
-## 3. Compilar en esa misma Mac
-
-Desde la carpeta anterior:
-
-```sh
-zsh scripts/build.sh
-```
-
-El comando compila AeroGrid, su servicio de ventanas y el cliente correspondiente.
-La primera vez Swift Package Manager descarga dependencias de GitHub; se necesita
-conexión y que la red de la empresa permita esas descargas. El código del backend
-con las correcciones de AeroGrid ya viene incluido. La arquitectura se elige según
-la Mac que compila; no estás usando los ejecutables arm64 del paquete anterior.
-
-Si hay un error, detenete y compartí el mensaje antes de instalar. Compilar no
-necesita `sudo`, una cuenta de Apple Developer ni subir el código a Apple.
-
-## 4. Instalar y abrir
-
-Primero cerrá AeroSpace y cualquier otro gestor de ventanas. Si está abierta una
-versión previa de AeroGrid, elegí **Salir de AeroGrid** en su menú; también debe
-haber terminado AeroGrid Backend. Luego ejecutá:
-
-```sh
-python3 scripts/install.py
+mkdir -p "$HOME/Developer" &&
+cd "$HOME/Developer" &&
+git clone https://github.com/fferrioli/aerogrid.git &&
+cd aerogrid &&
+zsh scripts/build.sh &&
+python3 scripts/install.py &&
 open "$HOME/Applications/AeroGrid.app"
 ```
 
-El instalador usa firma ad-hoc local, instala en tu carpeta de usuario, genera
-las rutas correctas y respalda la configuración existente.
+La primera compilación descarga las dependencias. Cuando termine, buscá el ícono de la cuadrícula en la barra de menú.
 
-Opcional, recomendado: para no volver a aprobar Accesibilidad en cada
-instalación o actualización, antes de instalar ejecutá una sola vez
+### 3. Habilitá las dos apps
 
-```sh
-python3 scripts/setup-signing.py
-```
+1. Abrí **Ajustes del Sistema → Privacidad y seguridad → Accesibilidad**.
+2. Activá **AeroGrid** y **AeroGrid Backend**. Si falta alguna, pulsá **+**, presioná **⇧⌘G** y escribí `~/Applications` para agregarla.
+3. Hacé clic derecho en el ícono de la cuadrícula y elegí **Recuperar**. Después hacé un clic normal. Deberías ver tus ventanas en **Tus espacios**.
 
-Crea una identidad autofirmada **AeroGrid Local Code Signing** en tu llavero de
-inicio de sesión y el instalador firma con ella (la salida termina con
-`Signing: AeroGrid Local Code Signing`). La primera instalación firmada pide
-aprobar Accesibilidad una vez más; las siguientes la conservan. No marca el
-certificado como confiable ni cambia Gatekeeper. `--status` la muestra y
-`--remove` la borra. En una Mac sin
-configuración previa crea una mínima. No se necesita instalar AeroSpace aparte.
+**Para ver el contenido de las ventanas**, abrí el menú del ojo en **Tus espacios** y elegí **Activar vistas previas…**. Permití la grabación de pantalla solo para **AeroGrid** y volvé a abrirlo si macOS te lo pide. Si preferís ver íconos, podés omitir este permiso.
 
-## 5. Dar permiso y comprobar
+## Probá el mapa
 
-En Ajustes del Sistema → Privacidad y seguridad → Accesibilidad, habilitá
-**AeroGrid** y **AeroGrid Backend**. Si no aparecen, agregalos con `+` desde
-`~/Applications`. Después pulsá **Recuperar** en AeroGrid.
+- **Buscá una ventana** con **⌘F**. Escribí parte del título, elegí un resultado con las flechas y pulsá **Return** para abrirlo en su pantalla.
+- **Dale un espacio propio** arrastrándola a **+**. Si después la movés a otro espacio, la tarjeta temporal vacía desaparece. **⌘Z** deshace el movimiento.
+- **Probá el trackpad** en **Ajustes → Gestos → Probar gestos** sin cambiar de espacio. Si se abre Mission Control, revisá **Ajustes del Sistema → Trackpad → Más gestos**. AeroGrid deja esos ajustes a tu criterio.
+
+## Si algo falla
+
+<details>
+<summary>No veo ventanas o no funcionan los gestos</summary>
+
+Con AeroGrid abierto, ejecutá lo siguiente en Terminal.
 
 ```sh
 "$HOME/.local/bin/aerogrid" --health
 ```
 
-Con AeroGrid activo, `accessibilityGranted`, `backendReady` y `gestureInputReady`
-deberían ser `true`. Desactivá/remapeá los gestos nativos que entren en conflicto
-en Trackpad → Más gestos. AeroGrid no cambia esas opciones automáticamente.
+Revisá que `accessibilityGranted`, `backendReady` y `gestureInputReady` estén en `true`. Si alguno sigue en `false`, consultá la [guía de recuperación](docs/recovery.es.md).
 
-Si la empresa bloquea incluso los ejecutables compilados localmente, guardá el
-mensaje exacto para IT: esta vía no garantiza superar controles corporativos
-adicionales. La estabilidad del servicio tras autorizar y los gestos físicos de
-la build más reciente siguen necesitando validación en esa Mac.
+</details>
 
-## Actualizar o desinstalar
+<details>
+<summary>Ya tengo el código o recibí un ZIP</summary>
 
-Para actualizar desde el código en una Mac de desarrollo con firma estable y permisos aprobados, guardá los cambios pendientes y ejecutá `zsh scripts/verify-local.sh --install` con la sesión desbloqueada. Solo se cierran las dos apps de AeroGrid. Para una instalación manual, elegí **Salir de AeroGrid**, compilá e instalá de nuevo. Con firma ad-hoc, o al pasar a la firma local o cambiar de
-certificado, hay que renovar ambos permisos; con la misma identidad local se conservan.
+- **Código fuente**. Si ya tenés el repositorio actualizado, abrí su carpeta en Terminal y usá las últimas tres líneas del bloque de instalación. Para transferir el código desde otra Mac podés generar un ZIP con `python3 scripts/package-source.py` y extraerlo en la Mac de destino.
+- **Paquete de prueba para Apple Silicon**. Si recibiste `AeroGrid-AppleSilicon.zip`, extraelo completo en una Mac con Apple Silicon, macOS 14+ y Python 3.9+. Cerrá los demás gestores y abrí `Install AeroGrid.command`. Después seguí el paso 3. Las actualizaciones desde el menú requieren las herramientas de compilación.
 
-Para desinstalar, cerrá primero AeroGrid y su servicio y ejecutá:
+Si reemplazás una instalación manualmente, elegí **Salir de AeroGrid** y esperá a que también termine **AeroGrid Backend** antes de ejecutar el instalador. Los paquetes locales no están notarizados. Si la Mac está administrada y bloquea la instalación, consultá a IT.
+
+</details>
+
+## Desinstalar
+
+Elegí **Salir de AeroGrid** y esperá a que termine el servicio. Si usaste la instalación de esta guía, ejecutá lo siguiente en Terminal.
 
 ```sh
+cd "$HOME/Developer/aerogrid" &&
 python3 scripts/uninstall.py
 ```
 
-Se conservan los datos y backups. Las configuraciones existentes recuperan sus
-opciones sin las adiciones de AeroGrid. Una configuración mínima creada por el
-instalador queda conservada.
+Se conservan tus datos y copias de seguridad. El desinstalador quita los cambios de AeroGrid de las configuraciones previas y conserva la configuración mínima si la creó el instalador.
