@@ -4,7 +4,7 @@
 
 **A visual window manager for Mac.** Arrange windows on a map, swipe between spaces, and search across displays.
 
-[**Install**](#build-and-install) · [**Instalación en español**](BUILD-ON-ANOTHER-MAC.md) · [Examples](#try-it) · [Update](#update) · [Troubleshooting](docs/troubleshooting.md)
+[**Install**](#build-and-install) · [**Agent prompt**](#install-with-an-agent) · [**Instalación en español**](BUILD-ON-ANOTHER-MAC.md) · [Examples](#try-it) · [Update](#update) · [Troubleshooting](docs/troubleshooting.md)
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/poster.jpg">
@@ -17,25 +17,29 @@
 
 ## Build and install
 
-**Already have AeroGrid?** [Update from the menu bar](#update). For a first install, build on the Mac where you'll use it. The window engine is included.
+For a first install, [copy the agent prompt](#install-with-an-agent) or follow the steps below on the Mac where you'll use AeroGrid. Already installed? [Update from the menu bar](#update).
 
 <a id="requirements"></a>
 
-You need **macOS 14+**, **Swift 6.2+** with a compatible macOS SDK, **Python 3.9+**, Git and internet access. You can use the map with a mouse. Swipes require a multitouch trackpad.
+**Check Swift first.** The app runs on macOS 14+, but building AeroGrid and its bundled window engine requires **Swift 6.2 or later** and a compatible macOS SDK. Run this in Terminal.
+
+```sh
+swift --version
+```
+
+Look for `Apple Swift version 6.2` or newer. Ignore the separate `swift-driver` number. **Seeing 6.0, 6.1 or an error?** [Fix Swift before continuing](#fix-a-swift-version-error).
+
+You'll also need **Python 3.9+**, Git and internet access. A mouse works for the map. Swipes require a multitouch trackpad.
 
 <details>
-<summary>Check your tools or install Apple's Command Line Tools</summary>
-
-Run these in Terminal and check the version numbers.
+<summary>Check macOS, Git, Python and the SDK</summary>
 
 ```sh
 sw_vers -productVersion
 git --version
-swift --version
 python3 --version
+xcrun --sdk macosx --show-sdk-version
 ```
-
-If the developer tools are missing, run `xcode-select --install`, finish Apple's installer and check again. If Swift is older than 6.2, update the Command Line Tools or Xcode. Your build tools may require a newer macOS than AeroGrid itself.
 
 </details>
 
@@ -109,6 +113,72 @@ By default, **three fingers** move the display under the pointer and **four fing
 Right-click the menu bar icon and choose **Buscar actualizaciones…**. When you see **↑**, choose **Actualizar AeroGrid…**. AeroGrid downloads the latest published source from `main`, builds it locally and reopens both apps. Your settings and layouts are preserved. Keep the build tools installed. By default, AeroGrid checks every six hours and waits for your confirmation before installing.
 
 [Update details in Spanish](docs/updates.es.md) · [Uninstall](docs/troubleshooting.md#uninstall)
+
+## Install with an agent
+
+Paste this into a coding agent that can run Terminal commands **on your Mac**. You'll still approve macOS prompts yourself. [Prompt en español](BUILD-ON-ANOTHER-MAC.md#instalar-con-un-agente).
+
+```text
+Install AeroGrid on this Mac from https://github.com/fferrioli/aerogrid.git
+using the published main branch. Follow its README. Perform the installation
+and verify it. Preserve my files, settings, window layouts and backups.
+
+Check macOS 14+, Git, Python 3.9+ and the macOS SDK. Compare the output
+of swift --version and xcrun swift --version. Both packages need Swift 6.2+.
+Select compatible Apple tools for this shell or help me install them.
+Recheck before building. If blocked, report the exact versions and next step.
+Keep Package.swift, global developer settings and macOS protections intact.
+Ask before upgrading macOS.
+
+Resume a clean, verified checkout or clone into a new folder. Run
+zsh scripts/build.sh and continue only if it succeeds. Ensure other window
+managers and both AeroGrid apps have quit normally before running
+python3 scripts/install.py. Then open "$HOME/Applications/AeroGrid.app".
+
+Guide me through granting Accessibility to AeroGrid and AeroGrid Backend
+and choosing Recuperar. Keep screen recording optional. Run
+"$HOME/.local/bin/aerogrid" --health and verify accessibilityGranted,
+backendReady and gestureInputReady are true. Resume after any user approvals.
+Never ask me to paste a password.
+```
+
+## Fix a Swift version error
+
+If the build says `is using Swift tools version 6.2.0` and reports an older installed version, keep your existing download. Pick the case that matches your Mac.
+
+| What you see | What to do |
+| --- | --- |
+| Developer tools are missing | Run `xcode-select --install`, finish [Apple's installer](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools/) and check `swift --version` again. |
+| Swift is older than 6.2, or the tools are “already installed” | Open **System Settings → General → Software Update** and look for **Command Line Tools for Xcode**. If you use full Xcode, update it and open it once to finish setup. |
+| No compatible update appears | Check [Apple's compatibility table](https://developer.apple.com/xcode/system-requirements). For example, Xcode 26 includes Swift 6.2 and requires macOS 15.6 or later. A Mac that can run AeroGrid may need a macOS update to build it. |
+
+**Already installed newer tools?** If `swift --version` and `xcrun swift --version` disagree, another copy of Swift may be taking priority. Check the selected tools and the location of Swift.
+
+```sh
+xcode-select -p
+command -v swift
+xcrun swift --version
+```
+
+If the newer tools are in `/Applications/Xcode.app`, use the block below. For standalone Command Line Tools, replace the first path with `/Library/Developer/CommandLineTools`. This [selects the tools for this Terminal session](https://developer.apple.com/documentation/xcode/configuring-command-line-tools-settings/) and puts Apple's Swift ahead of other copies.
+
+```sh
+export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+export PATH="/usr/bin:$PATH"
+swift --version
+xcrun --sdk macosx --show-sdk-version
+```
+
+Once Swift is **6.2+** and the SDK check prints a version, continue in the **same Terminal window**. For a fresh install, [start at step 1](#1-quit-other-window-managers). If the earlier build failed after cloning, quit other window managers and resume from the existing folder.
+
+```sh
+cd "$HOME/Developer/aerogrid" &&
+zsh scripts/build.sh &&
+python3 scripts/install.py &&
+open "$HOME/Applications/AeroGrid.app"
+```
+
+Then [enable Accessibility](#3-allow-both-apps-to-manage-windows). Menu updates use the Mac's default tools. If only Terminal works, check **Xcode → Settings → Locations → Command Line Tools** before updating from the menu.
 
 ## Learn more
 
